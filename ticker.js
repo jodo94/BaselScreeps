@@ -114,8 +114,9 @@ module.exports = {
         const frequentUpdateLimiter = Math.ceil(resolutionManagement.getFrequentUpdateLimiter())
         // --- 2. High-Frequency Room Management Ticks ---
         const needsFrequentUpdate = ((gameTime + roomOffset) % frequentUpdateLimiter === 0);
+        const roomIsImportant =  ((gameTime + roomOffset) % Math.ceil(frequentUpdateLimiter/8) === 0) &&  (((Memory.needPioneer == 1 || Memory.needClaim == 1) && Memory.motherRoom == roomName) || (Memory.atWar == 1 && Memory.fatherRoom == roomName))
          
-        if (needsFrequentUpdate + roomOffset || hostiles.length > 0) {
+        if (needsFrequentUpdate || hostiles.length > 0 || (Memory.atWar == 1 && Memory.fatherRoom == roomName)) {
             factoryManagement.tick(roomName);
             autoRebuilder.run(Game.rooms[roomName]);
             towerEnergyManagement.tick(roomName);

@@ -120,10 +120,11 @@ module.exports = {
             ) {
                 terminalMarket.tick(room, roomName, currentRCL, bucket);
             }
-
+            const frequentUpdateLimiter = resolutionManagement.getMidwifeLimiter();
+            const roomIsImportant =  (gameTime % Math.ceil(frequentUpdateLimiter/8) === 0) &&  (((Memory.needPioneer == 1 || Memory.needClaim == 1) && Memory.motherRoom == roomName) || (Memory.atWar == 1 && Memory.fatherRoom == roomName))
             // 6. Spawner & Safe Mode Logic
             if (spawnsInRoom.length > 0) {
-                if ( gameTime %  Math.ceil(resolutionManagement.getFrequentUpdateLimiter()) === 0 || (Memory.atWar == 1 && Memory.fatherRoom == roomName)){// Note: spawnEnergyManagement.tick(roomName) is already called inside Midwife.run()
+                if ( gameTime %  Math.ceil(frequentUpdateLimiter) === 0 || (roomIsImportant)){// Note: spawnEnergyManagement.tick(roomName) is already called inside Midwife.run()
                     const energy = room.energyAvailable;
                     const discretionaryEnergy = room.energyCapacityAvailable;
     

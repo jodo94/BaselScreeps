@@ -419,11 +419,10 @@ module.exports.loop = function () {
     }
 
     // Dynamic Resolution Scaling (Non-shardX only)
-    if (shard != 'shardX'){
-        if (bucket < 3000 && Game.time >= (Memory.nextBucketErrorAllowedTick || 0)) {
-            resolutionManagement.recordBucketError();
-            Memory.nextBucketErrorAllowedTick = Game.time + 1000;
-        } else if (bucket >=8000) {
+    if (shard !== 'shardX' && typeof bucket === 'number') {
+        if (bucket < 3000) {
+            resolutionManagement.recordBucketError(false, bucket);
+        } else if (bucket >= 7000) {
             resolutionManagement.tryStepDown(bucket);
         }
     }

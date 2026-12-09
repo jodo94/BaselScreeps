@@ -197,21 +197,21 @@ function calculateRetirementAge(
     const workloadExponent = repairState + siteState + siteState + Memory.needPioneer;
     let retirementAge = Math.floor((matingAge - numBodyParts * 9) / (1.33 ** workloadExponent));
 
-    if (retirementAge > 500) {
-        retirementAge = 500;
+    if (retirementAge > 1000) {
+        retirementAge = 1000;
     }
 
     if (
-        retirementAge < 250 &&
-        matingAge > 250 &&
+        retirementAge < 500 &&
+        matingAge > 500 &&
         Memory.needClaim != 1 &&
         SMAWTHDeltaEra > 1000000 &&
         repairState < 10
     ) {
-        retirementAge = 250;
+        retirementAge = 500;
     }
 
-    if (matingAge < retirementAge && retirementAge < 250) {
+    if (matingAge < retirementAge && retirementAge < 500) {
         retirementAge = matingAge;
     }
 
@@ -224,13 +224,13 @@ function calculateRetirementAge(
 
     // Scales proportionally with downgradeFactor (5,000 * rcl at 7 estates; minimum 800 * rcl floor)
     const safeRetirementDowngradeBuffer = Math.max(800, downgradeFactor - 1000) * rcl;
-
-    if (hasActiveWorkload || rcl == 8) {
-        retirementAge = 0;
-    } else if (retirementAge < 0) {
-        retirementAge = 0;
+    if (retirementAge < 150) {
+        retirementAge = 150;
     }
     
+    if (hasActiveWorkload || (numberOfUpgraders == 1 && rcl == 8)) {
+        retirementAge = 0;
+    } 
 
     return retirementAge;
 }
@@ -413,14 +413,20 @@ function handleMotherRoomSpawning(activeSpawn, spawnsInRoom, roomName, rcl, ener
 /**
  * Handles emergency decoy/guard spawning during high defense states.
  */
-function handleDefenseSpawning(activeSpawn, roomName, defenseMode, energy) {
+function handleDefenseSpawning(activeSpawn, room, roomName, defenseMode, energy) {
     const numberOfDecoys = _.sum(
         Game.creeps,
         c => c.memory.branch === 'decoy' && c.room.name === roomName
     );
     if (defenseMode > 9 && numberOfDecoys < 1) {
         const role = Math.random() * 100 >= 50 ? 'guard' : 'decoy';
-        activeSpawn.createCustomCreep(room.controller ? room.controller.level : 8, energy, 'decoy', role, roomName);
+        activeSpawn.createCustomCreep(
+            room.controller ? room.controller.level : 8,
+            energy,
+            'decoy',
+            role,
+            roomName
+        );
     }
 }
 function handleOffensiveSpawning(activeSpawn, spawnsInRoom, roomName, rcl, energy, discretionaryEnergy) {
@@ -483,10 +489,7 @@ function executeSpawningPriority(
         !spawning.upgrader &&
         (rcl === 8 || hasLinks === 1) &&
         ((storageState == 0 && terminalState == 1 && (isDefenseMaxed  || (SMAWTHDeltaEra >= 0.75*smawthLimit && storageState == 0 && Memory.linearResolutionScale <= 1) )) || 
-            room.controller.ticksToDowngrade < downgradeFactor * rcl) &&
-        repairState <= 3 &&
-        defenseMode < 5 &&
-        siteState == 0;
+            room.controller.ticksToDowngrade < downgradeFactor * rcl);
 
     const shouldSpawnStandardUpgrader =
         rcl < 8 &&
@@ -509,7 +512,7 @@ function executeSpawningPriority(
     } else if (shouldSpawnBuilder) {
         activeSpawn.createCustomCreep(rcl, energy, 'labor', 'builder', roomName);
     } else if (shouldSpawnRcl8Upgrader) {
-        activeSpawn.createCustomCreep(rcl, energy, 'labor', 'upgrader', roomName);
+        activeSpawn.createCustomCreep(rcl, discretionaryEnergy, 'labor', 'upgrader', roomName);
     } else if (shouldSpawnStandardUpgrader) {
         activeSpawn.createCustomCreep(rcl, energy, 'labor', 'upgrader', roomName);
     } else if (Memory.atWar == 1  && Memory.fatherRoom == roomName && sizeOfLaborForce > 0){
