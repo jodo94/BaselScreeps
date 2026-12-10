@@ -197,18 +197,18 @@ function calculateRetirementAge(
     const workloadExponent = repairState + siteState + siteState + Memory.needPioneer;
     let retirementAge = Math.floor((matingAge - numBodyParts * 9) / (1.33 ** workloadExponent));
 
-    if (retirementAge > 1000) {
-        retirementAge = 1000;
+    if (retirementAge > 500) {
+        retirementAge = 500;
     }
 
     if (
-        retirementAge < 500 &&
-        matingAge > 500 &&
+        retirementAge < 250 &&
+        matingAge > 250 &&
         Memory.needClaim != 1 &&
         SMAWTHDeltaEra > 1000000 &&
         repairState < 10
     ) {
-        retirementAge = 500;
+        retirementAge = 250;
     }
 
     if (matingAge < retirementAge && retirementAge < 500) {
@@ -479,10 +479,9 @@ function executeSpawningPriority(
     const shouldSpawnExtractor = shouldSpawnExtractorCreep && !spawning.extractor;
 
     const shouldSpawnBuilder =
-        (siteState > 0 || SMAWTHDeltaEra < -500000) &&
+        (siteState > 0) &&
         counts.builder < 1 &&
-        !spawning.builder &&
-        sizeOfLaborForce < maxLFS + 1;
+        !spawning.builder;
 
     const shouldSpawnRcl8Upgrader =
         counts.upgrader < 1 &&

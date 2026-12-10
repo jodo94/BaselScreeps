@@ -4,7 +4,7 @@ var taskHarvesting = require('harvest.labor');
 module.exports = {
     run: function(creep) {
         if (creep.spawning) return;
-
+        Memory.globalNumberOfPioneers ++;
         // Initialize immigrated flag for new pioneers
         if (creep.memory.immigrated === undefined) {
             creep.memory.immigrated = 0;

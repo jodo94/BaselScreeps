@@ -34,8 +34,8 @@ module.exports = {
         // Guard clause: Ensure we actually have data before doing math
         if (!historicalAvg || historicalAvg <= 0) return;
 
-        let maxAcceptableBuyPrice = historicalAvg * 0.5;// 50% discount
-        let minAcceptableSellPrice = historicalAvg * 1.5; // 50% premium
+        let maxAcceptableBuyPrice = historicalAvg * 0.1;// 90% discount
+        let minAcceptableSellPrice = historicalAvg * 1; // 0% premium
         let Era = Memory.Era
         const pixelCount = (Game.resources && Game.resources[PIXEL]) || (Game.market && Game.market.credits ? 0 : 0); // fallback safety
         let currentPixels = Game.resources && Game.resources[PIXEL] ? Game.resources[PIXEL] : 0;

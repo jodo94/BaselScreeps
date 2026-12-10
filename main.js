@@ -422,7 +422,7 @@ module.exports.loop = function () {
     if (shard !== 'shardX' && typeof bucket === 'number') {
         if (bucket < 3000) {
             resolutionManagement.recordBucketError(false, bucket);
-        } else if (bucket >= 7000) {
+        } else if (bucket >= 8000) {
             resolutionManagement.tryStepDown(bucket);
         }
     }

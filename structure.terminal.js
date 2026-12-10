@@ -13,6 +13,7 @@
 // ==========================================
 // MODULE IMPORTS
 // ==========================================
+const storageEnergyManagement = require('tick.storageEnergyManagement');
 const marketData = require('MarketData');
 const defenseManagement = require('tick.defenseMode');
 const towerState = require('tick.towerEnergyManagement');
@@ -250,7 +251,7 @@ module.exports = {
         }
 
         // --- PRIORITY 4: Premium Energy Sales ---
-        if (!dealMadeThisTick && !isEnergyCritical && currentTerminalState === 1) {
+        if (!dealMadeThisTick && !isEnergyCritical && currentTerminalState === 1 && storageEnergyManagement.get(roomName) == 0) {
             dealMadeThisTick = this._executePremiumEnergySale(
                 roomName, spendableEnergy, currentEnergy, energyAvgPrice, maxEnergyBuyPrice, minEnergySellPrice,
                 energyBuyOrders, currentTerminalState, activeLocalOrders, activeProfitMultiplier
