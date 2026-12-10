@@ -1,28 +1,15 @@
 /**
  * Module: role.builder
  * Description: Boost-Aware Builder and Dedicated Lowest-Defense Fortification Loop.
- *
- * Core Operational Strategy:
- *   1. Boosting Override (`run`):
- *      - Checks for unboosted creeps and attempts boosting with `RESOURCE_CATALYZED_LEMERGIUM_ACID`
- *        when a lab holds at least 30 compound and 20 energy; marks `creep.memory.boosted = true`
- *        once boosted or when no qualifying lab is available.
- *   2. Energy State & Site Progression:
- *      - Toggles `creep.memory.working` between `false` (harvest/acquire energy via `harvesting.run`)
- *        and `true` (spend energy) at empty/full boundaries.
- *      - When `siteState == 0`, re-roles to `upgrader` (if none exists) or `harvester` if
- *        `SMAWTH.isMaxed(roomName)` is true; otherwise runs `this.repair(creep, roomName)`.
- *      - When `siteState != 0` and `creep.memory.working == true`, builds the closest construction
- *        site or falls back to `this.repair(creep, roomName)` when no sites remain.
- *   3. Lifetime Defense Assignment (`repair`):
- *      - Selects the wall or rampart in the room with the lowest current `hits` (below `hitsMax`),
- *        persists its ID on `creep.memory.assignedDefenseId`, and repairs that exact structure for
- *        the remainder of the creep's lifespan unless it maxes out or disappears.
  */
 
-var harvesting = require('harvest.builder');
-var constructionManagement = require('tick.constructionManagement');
-var SMAWTH = require('SMAWTH');
+const harvesting = require('harvest.builder');
+const constructionManagement = require('tick.constructionManagement');
+const SMAWTH = require('SMAWTH');
+
+const BOOST_COMPOUND = RESOURCE_CATALYZED_LEMERGIUM_ACID;
+const MIN_BOOST_COMPOUND = 30;
+const MIN_BOOST_ENERGY = 20;
 
 /**
  * Finds the wall or rampart in the room with the lowest current hits below hitsMax.
@@ -40,12 +27,49 @@ function findLowestDefense(room) {
             s.hits < s.hitsMax
     });
 
-    if (defenses.length === 0) {
-        return null;
+    let lowestDefense = null;
+    let minHits = Infinity;
+
+    for (let i = 0; i < defenses.length; i++) {
+        const d = defenses[i];
+        if (d.hits < minHits) {
+            minHits = d.hits;
+            lowestDefense = d;
+        }
     }
 
-    defenses.sort((a, b) => a.hits - b.hits);
-    return defenses[0];
+    return lowestDefense;
+}
+
+/**
+ * Finds a lab with enough compound and energy to boost a builder.
+ * @param {Room} room
+ * @returns {StructureLab|null}
+ */
+function findBoostLab(room) {
+    const labs = room.find(FIND_MY_STRUCTURES, {
+        filter: (s) =>
+            s.structureType === STRUCTURE_LAB &&
+            s.store.getUsedCapacity(BOOST_COMPOUND) >= MIN_BOOST_COMPOUND &&
+            s.store.getUsedCapacity(RESOURCE_ENERGY) >= MIN_BOOST_ENERGY
+    });
+
+    return labs.length > 0 ? labs[0] : null;
+}
+
+/**
+ * Checks whether any owned creep in the room currently has the 'upgrader' role.
+ * @param {Room} room
+ * @returns {boolean}
+ */
+function roomHasUpgrader(room) {
+    const creeps = room.find(FIND_MY_CREEPS);
+    for (let i = 0; i < creeps.length; i++) {
+        if (creeps[i].memory && creeps[i].memory.role === 'upgrader') {
+            return true;
+        }
+    }
+    return false;
 }
 
 module.exports = {
@@ -58,7 +82,6 @@ module.exports = {
             ? Game.getObjectById(creep.memory.assignedDefenseId)
             : null;
 
-        // Assign the lowest-HP wall/rampart once and keep it for the creep's life.
         if (!target || target.hits >= target.hitsMax) {
             target = findLowestDefense(creep.room);
             creep.memory.assignedDefenseId = target ? target.id : null;
@@ -78,77 +101,57 @@ module.exports = {
             return;
         }
 
-        let source = creep.pos.findClosestByPath(FIND_SOURCES_ACTIVE);
-        const roomMemory = Memory.rooms && Memory.rooms[roomName];
-        const hasLinks = (roomMemory && roomMemory.hasLinks) || 0;
-        let siteState = constructionManagement.get(roomName);
+        if (creep.spawning) {
+            return;
+        }
 
-        // ===================================================================================
-        // =============== --- Step 0: The Boosting Override --- =============================
-        // ===================================================================================
-        if (creep.spawning) return;
-
+        // 0. Boosting Override
         if (!creep.memory.boosted) {
-            const targetBoost = RESOURCE_CATALYZED_LEMERGIUM_ACID;
-            let boostLab = creep.room.find(FIND_MY_STRUCTURES, {
-                filter: (s) =>
-                    s.structureType === STRUCTURE_LAB &&
-                    s.store[targetBoost] >= 30 &&
-                    s.store[RESOURCE_ENERGY] >= 20
-            })[0];
-
+            const boostLab = findBoostLab(creep.room);
             if (boostLab) {
                 creep.say('💉 Boost');
-                let result = boostLab.boostCreep(creep);
-
+                const result = boostLab.boostCreep(creep);
                 if (result === ERR_NOT_IN_RANGE) {
                     creep.moveTo(boostLab, { visualizePathStyle: { stroke: '#ff00ff' } });
                 } else {
-                    creep.memory.boosted = true; // Mark as done whether it succeeds or fails
+                    creep.memory.boosted = true;
                 }
-                return; // Stop the script here so it focuses entirely on boosting
-            } else {
-                // If no lab has the compound, flag it as boosted to skip this check in the future
-                creep.memory.boosted = true;
+                return;
             }
+            creep.memory.boosted = true;
         }
 
-        // ===================================================================================
-        // =============== --- Step 1: Normal Role Logic Starts Here --- =====================
-        // ===================================================================================
-        if (creep.memory.working == true && creep.store.getUsedCapacity(RESOURCE_ENERGY) < 1) {
+        // 1. Working State Transitions
+        if (creep.memory.working === true && creep.store.getUsedCapacity(RESOURCE_ENERGY) < 1) {
             creep.memory.working = false;
             creep.memory.assignedDefenseId = null;
-        } else if (creep.memory.working == false && creep.store.getFreeCapacity(RESOURCE_ENERGY) < 1) {
+        } else if (creep.memory.working === false && creep.store.getFreeCapacity(RESOURCE_ENERGY) < 1) {
             creep.memory.working = true;
         }
 
-        if (creep.memory.working == true && siteState == 0) {
-            if (SMAWTH.isMaxed(roomName)) {
-                let upgraderExists = creep.room.find(FIND_MY_CREEPS, {
-                    filter: (c) => c.memory.role === 'upgrader'
-                }).length > 0;
+        // 2. Active Work or Energy Acquisition
+        if (creep.memory.working === true) {
+            const siteState = constructionManagement.get(roomName);
 
-                if (!upgraderExists) {
-                    creep.memory.role = 'upgrader';
+            if (siteState === 0) {
+                if (SMAWTH.isMaxed(roomName)) {
+                    creep.memory.role = roomHasUpgrader(creep.room) ? 'harvester' : 'upgrader';
                 } else {
-                    creep.memory.role = 'harvester';
+                    this.repair(creep, roomName);
                 }
-            } else {
-                this.repair(creep, roomName);
+                return;
             }
-        }
 
-        if (creep.memory.working == true && siteState != 0) {
-            var constructionSite = creep.pos.findClosestByRange(FIND_CONSTRUCTION_SITES);
+            const constructionSite = creep.pos.findClosestByRange(FIND_CONSTRUCTION_SITES);
             if (constructionSite) {
-                if (creep.build(constructionSite) == ERR_NOT_IN_RANGE) {
+                if (creep.build(constructionSite) === ERR_NOT_IN_RANGE) {
                     creep.moveTo(constructionSite);
                 }
             } else {
                 this.repair(creep, roomName);
             }
-        } else if (creep.memory.working == false) {
+        } else {
+            const source = creep.pos.findClosestByPath(FIND_SOURCES_ACTIVE);
             harvesting.run(creep, roomName, source);
         }
     }

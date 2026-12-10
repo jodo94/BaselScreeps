@@ -1,169 +1,276 @@
-var terminalManagement = require('tick.terminalEnergyManagement');
-var constructionManagement = require('tick.constructionManagement');
+const terminalManagement = require('tick.terminalEnergyManagement');
+const constructionManagement = require('tick.constructionManagement');
 const SMADS = require('SMADS');
-var repairManagement = require('tick.repairManagement');
-var storageEnergyManagement = require('tick.storageEnergyManagement');
-var SMAWTH = require('SMAWTH');
+const repairManagement = require('tick.repairManagement');
+const storageEnergyManagement = require('tick.storageEnergyManagement');
 const resolutionManagement = require('tick.resolutionManagement');
 const towerEnergyManagement = require('tick.towerEnergyManagement');
-const MOVE_OPTS = resolutionManagement.getMoveOpts();
+
+const TOWER_FILL_RATIO_THRESHOLD = 0.9;
+const REPAIR_LOCK_TICKS = 40;
+const RAMPART_BASE_HITS_PER_EPOCH = 500;
+const RAMPART_RCL8_HITS_PER_EPOCH = 2000;
+const CONTROLLER_SAFE_SOURCE_RANGE = 2;
+
+function sayOnce(creep, text) {
+    if (!text || !creep.memory) {
+        return;
+    }
+    if (creep.memory._lastSay !== text) {
+        creep.say(text);
+        creep.memory._lastSay = text;
+    }
+}
+
+function findOpenContainer(creep) {
+    return creep.pos.findClosestByRange(FIND_STRUCTURES, {
+        filter: (s) =>
+            s.structureType === STRUCTURE_CONTAINER &&
+            s.store.getFreeCapacity(RESOURCE_ENERGY) > 0
+    });
+}
+
+function findLowestEnergyTower(room) {
+    const towers = room.find(FIND_MY_STRUCTURES, {
+        filter: (s) => s.structureType === STRUCTURE_TOWER
+    });
+
+    let lowestTower = null;
+    let lowestEnergy = Infinity;
+
+    for (let i = 0; i < towers.length; i++) {
+        const t = towers[i];
+        const capacity = t.store.getCapacity(RESOURCE_ENERGY);
+        if (!capacity) {
+            continue;
+        }
+        const used = t.store.getUsedCapacity(RESOURCE_ENERGY);
+        if (used / capacity < TOWER_FILL_RATIO_THRESHOLD && used < lowestEnergy) {
+            lowestEnergy = used;
+            lowestTower = t;
+        }
+    }
+
+    return lowestTower;
+}
+
+function findLowestRatioRepairTarget(room) {
+    const candidates = room.find(FIND_STRUCTURES, {
+        filter: (s) =>
+            (s.structureType === STRUCTURE_ROAD || s.structureType === STRUCTURE_CONTAINER) &&
+            s.hits < s.hitsMax
+    });
+
+    let bestTarget = null;
+    let lowestRatio = Infinity;
+
+    for (let i = 0; i < candidates.length; i++) {
+        const s = candidates[i];
+        const ratio = s.hits / s.hitsMax;
+        if (ratio < lowestRatio) {
+            lowestRatio = ratio;
+            bestTarget = s;
+        }
+    }
+
+    return bestTarget;
+}
+
+function findSoonestRegeneratingSource(room) {
+    const sources = room.find(FIND_SOURCES);
+    let soonest = null;
+    let minTicks = Infinity;
+
+    for (let i = 0; i < sources.length; i++) {
+        const s = sources[i];
+        if (
+            s.energy === 0 &&
+            s.ticksToRegeneration !== undefined &&
+            (!room.controller || s.pos.getRangeTo(room.controller) > CONTROLLER_SAFE_SOURCE_RANGE) &&
+            s.ticksToRegeneration < minTicks
+        ) {
+            minTicks = s.ticksToRegeneration;
+            soonest = s;
+        }
+    }
+
+    return soonest;
+}
 
 module.exports = {
-    // Runs the ordered energy-allocation and fallback action selection for `creep` in `roomName`.
     work: function(creep, roomName, source) {
-        // Snapshot room memory flags and tick-level manager states for this evaluation pass.
-        const epoch = Memory.rooms[roomName].Epoch || 0;
-        const defenseMode = Memory.rooms[roomName].defenseMode;
-        const spawnState = Memory.rooms[roomName].spawnState;
+        if (!creep || !creep.room || !roomName || !creep.memory) {
+            return;
+        }
+
+        const roomMemory = Memory.rooms && Memory.rooms[roomName];
+        if (!roomMemory) {
+            return;
+        }
+
+        const moveOpts = resolutionManagement.getMoveOpts();
+        const epoch = roomMemory.Epoch || 0;
+        const defenseMode = roomMemory.defenseMode || 0;
+        const spawnState = roomMemory.spawnState;
+        const currentRCL = roomMemory.currentRCL;
         const towerState = towerEnergyManagement.get(roomName);
         const storageState = storageEnergyManagement.get(roomName);
         const siteState = constructionManagement.get(roomName);
         const repairState = repairManagement.get(roomName);
-        const currentRCL = Memory.rooms[roomName].currentRCL;
-        let terminalState = terminalManagement.get(roomName);
-        let SMAWTHDeltaEra = SMAWTH.DeltaEra(roomName);
+        const terminalState = terminalManagement.get(roomName);
 
-        // Pre-query nearest non-full container in case the source-linked container check runs.
-        let container = creep.pos.findClosestByRange(FIND_STRUCTURES, {
-            filter: (s) => s.structureType === STRUCTURE_CONTAINER && s.store.getFreeCapacity(RESOURCE_ENERGY) > 0
-        });
-
-        // Stage 1: Above RCL 4, route energy to an open link within 5 tiles that sits more than 4 tiles from the controller, then exit early.
-        if (currentRCL > 4) {
-            let mt_links = creep.pos.findClosestByRange(FIND_MY_STRUCTURES, {
-                filter: (s) => s.structureType === STRUCTURE_LINK &&
+        // Stage 1: Route energy to an open link within 5 tiles that sits > 4 tiles from controller above RCL 4
+        if (currentRCL > 4 && creep.room.controller) {
+            const targetLink = creep.pos.findClosestByRange(FIND_MY_STRUCTURES, {
+                filter: (s) =>
+                    s.structureType === STRUCTURE_LINK &&
                     s.store.getFreeCapacity(RESOURCE_ENERGY) > 0 &&
                     s.pos.getRangeTo(creep.room.controller) > 4 &&
                     creep.pos.inRangeTo(s, 5)
             });
-            if (mt_links) {
-                if (creep.transfer(mt_links, RESOURCE_ENERGY) === ERR_NOT_IN_RANGE) {
-                    creep.moveTo(mt_links, MOVE_OPTS);
+
+            if (targetLink) {
+                if (creep.transfer(targetLink, RESOURCE_ENERGY) === ERR_NOT_IN_RANGE) {
+                    creep.moveTo(targetLink, moveOpts);
                 }
                 return;
             }
         }
 
-        // Stage 2: Deliver to container when `source` is provided; uses a standalone `if` rather than `else if` before the main chain.
-        if (source && container) {
-            if (creep.transfer(container, RESOURCE_ENERGY) === ERR_NOT_IN_RANGE) {
-                creep.say('📦');
-                creep.moveTo(container, MOVE_OPTS);
+        // Stage 2: Deliver to open container when source is provided
+        if (source) {
+            const container = findOpenContainer(creep);
+            if (container) {
+                if (creep.transfer(container, RESOURCE_ENERGY) === ERR_NOT_IN_RANGE) {
+                    sayOnce(creep, '📦');
+                    creep.moveTo(container, moveOpts);
+                }
+                return;
             }
         }
 
-        // Stage 3: Top up spawns and extensions while spawnState is 1; reset spawnState to 0 once all are full.
-        else if (spawnState == 1) {
-            let lowEnergyStructure = creep.pos.findClosestByRange(FIND_MY_STRUCTURES, {
-                filter: (s) => (s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_EXTENSION) && s.energy < s.energyCapacity
+        // Stage 3: Top up spawns and extensions while spawnState === 1
+        if (spawnState === 1) {
+            const lowEnergyStructure = creep.pos.findClosestByRange(FIND_MY_STRUCTURES, {
+                filter: (s) =>
+                    (s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_EXTENSION) &&
+                    s.energy < s.energyCapacity
             });
+
             if (!lowEnergyStructure) {
-                Memory.rooms[roomName].spawnState = 0;
-            } else if (creep.transfer(lowEnergyStructure, RESOURCE_ENERGY) === ERR_NOT_IN_RANGE) {
-                creep.moveTo(lowEnergyStructure, MOVE_OPTS);
+                roomMemory.spawnState = 0;
+            } else {
+                if (creep.transfer(lowEnergyStructure, RESOURCE_ENERGY) === ERR_NOT_IN_RANGE) {
+                    creep.moveTo(lowEnergyStructure, moveOpts);
+                }
+                return;
             }
         }
 
-        // Stage 4: Build nearest construction site when siteState is non-zero; tick constructionManagement if no sites remain.
-        else if (siteState != 0) {
-            var constructionSite = creep.pos.findClosestByRange(FIND_CONSTRUCTION_SITES);
+        // Stage 4: Build nearest construction site when siteState !== 0
+        if (siteState !== 0) {
+            const constructionSite = creep.pos.findClosestByRange(FIND_CONSTRUCTION_SITES);
             if (constructionSite) {
                 if (creep.build(constructionSite) === ERR_NOT_IN_RANGE) {
-                    creep.moveTo(constructionSite, MOVE_OPTS);
+                    creep.moveTo(constructionSite, moveOpts);
                 }
-            } else {
-                constructionManagement.tick(roomName);
+                return;
             }
+            constructionManagement.tick(roomName);
         }
 
-        // Stage 5: When towerState is non-zero, feed the lowest-energy tower under 90% fill, or tick towerEnergyManagement if none qualify.
-        else if (towerState != 0) {
-            const towers = creep.room.find(FIND_MY_STRUCTURES, {
-                filter: (s) => s.structureType === STRUCTURE_TOWER && (s.store.getUsedCapacity(RESOURCE_ENERGY) / s.store.getCapacity(RESOURCE_ENERGY)) < 0.9
-            });
-            const lowEnergyTower = towers.reduce((lowest, tower) => (!lowest || tower.store.getUsedCapacity(RESOURCE_ENERGY) < lowest.store.getUsedCapacity(RESOURCE_ENERGY)) ? tower : lowest, null);
-
+        // Stage 5: Feed lowest-energy tower below 90% fill when towerState !== 0
+        if (towerState !== 0) {
+            const lowEnergyTower = findLowestEnergyTower(creep.room);
             if (!lowEnergyTower) {
                 towerEnergyManagement.tick(roomName);
-            } else if (creep.transfer(lowEnergyTower, RESOURCE_ENERGY) === ERR_NOT_IN_RANGE) {
-                creep.moveTo(lowEnergyTower, MOVE_OPTS);
+            } else {
+                if (creep.transfer(lowEnergyTower, RESOURCE_ENERGY) === ERR_NOT_IN_RANGE) {
+                    creep.moveTo(lowEnergyTower, moveOpts);
+                }
+                return;
             }
         }
 
-        // Stage 6: Outside defense mode with repairState > 1, repair lowest-ratio roads/containers and lock onto the target for up to 40 ticks.
-        else if (repairState > 1 && defenseMode < 1) {
-            creep.say('🔧');
-            let target = Game.getObjectById(creep.memory.repairTargetId);
+        // Stage 6: Repair lowest-ratio roads/containers with 40-tick lock when peaceful & repairState > 1
+        if (repairState > 1 && defenseMode < 1) {
+            sayOnce(creep, '🔧');
+            let target = creep.memory.repairTargetId
+                ? Game.getObjectById(creep.memory.repairTargetId)
+                : null;
 
             if (target && creep.memory.repairTimer > 0 && target.hits < target.hitsMax) {
                 creep.memory.repairTimer--;
             } else {
-                let targets = creep.room.find(FIND_STRUCTURES, {
-                    filter: (s) => (s.structureType == STRUCTURE_ROAD || s.structureType == STRUCTURE_CONTAINER) && s.hits < s.hitsMax
-                });
-                if (targets.length > 0) {
-                    targets.sort((a, b) => (a.hits / a.hitsMax) - (b.hits / b.hitsMax));
-                    target = targets[0];
+                target = findLowestRatioRepairTarget(creep.room);
+                if (target) {
                     creep.memory.repairTargetId = target.id;
-                    creep.memory.repairTimer = 40;
+                    creep.memory.repairTimer = REPAIR_LOCK_TICKS;
                 } else {
                     repairManagement.tick(roomName);
                     delete creep.memory.repairTargetId;
                     creep.memory.repairTimer = 0;
                 }
             }
-            if (target && creep.repair(target) === ERR_NOT_IN_RANGE) {
-                creep.moveTo(target, MOVE_OPTS);
-            }
-        }
 
-        // Stage 7: Send energy to the room terminal when terminalState is 2 or higher.
-        else if (terminalState >= 2) {
-            let terminal = creep.room.terminal;
-            if (terminal && creep.transfer(terminal, RESOURCE_ENERGY) === ERR_NOT_IN_RANGE) {
-                creep.moveTo(terminal, MOVE_OPTS);
-            }
-        }
-
-        // Stage 8: Reinforce damaged ramparts/walls below scaled hit caps when peaceful/idle or at RCL 8; return early if a target is acted on.
-        else if ((defenseMode == 0 && repairState < 2 && siteState == 0) || currentRCL === 8) {
-            let lowRampart = creep.pos.findClosestByRange(FIND_STRUCTURES, {
-                filter: (s) => (s.structureType === STRUCTURE_RAMPART || s.structureType === STRUCTURE_WALL) && s.hits < 500 * epoch && s.hits < s.hitsMax
-            });
-
-            if (currentRCL === 8) {
-                lowRampart = creep.pos.findClosestByRange(FIND_STRUCTURES, {
-                    filter: (s) => (s.structureType === STRUCTURE_RAMPART || s.structureType === STRUCTURE_WALL) && s.hits < 2000 * epoch && s.hits < s.hitsMax
-                });
-            }
-            if (lowRampart) {
-                creep.say('GM');
-                if (creep.repair(lowRampart) === ERR_NOT_IN_RANGE) {
-                    creep.moveTo(lowRampart, MOVE_OPTS);
+            if (target) {
+                if (creep.repair(target) === ERR_NOT_IN_RANGE) {
+                    creep.moveTo(target, moveOpts);
                 }
                 return;
             }
         }
 
-        // Stage 9: When storageState is 1 or room is RCL 8, stage at soonest-respawning depleted sources (outside controller range 2) or upgrade if regen exceeds SMADS.
-        else if (storageState == 1 || currentRCL == 8) {
-            let spentSources = creep.room.find(FIND_SOURCES).filter(s => s.energy === 0 && s.ticksToRegeneration !== undefined && s.pos.getRangeTo(creep.room.controller) > 2);
-            if (spentSources.length > 0) {
-                spentSources.sort((a, b) => a.ticksToRegeneration - b.ticksToRegeneration);
-                let nextSource = spentSources[0];
-                if (nextSource.ticksToRegeneration > SMADS.get(roomName)) {
-                    if (creep.upgradeController(creep.room.controller) === ERR_NOT_IN_RANGE) {
-                        creep.moveTo(creep.room.controller, MOVE_OPTS);
-                    }
-                } else {
-                    creep.moveTo(nextSource, MOVE_OPTS);
+        // Stage 7: Send energy to terminal when terminalState >= 2
+        if (terminalState >= 2 && creep.room.terminal) {
+            if (creep.transfer(creep.room.terminal, RESOURCE_ENERGY) === ERR_NOT_IN_RANGE) {
+                creep.moveTo(creep.room.terminal, moveOpts);
+            }
+            return;
+        }
+
+        // Stage 8: Reinforce damaged ramparts/walls below scaled hit caps
+        if ((defenseMode === 0 && repairState < 2 && siteState === 0) || currentRCL === 8) {
+            const maxHitsCap = currentRCL === 8
+                ? RAMPART_RCL8_HITS_PER_EPOCH * epoch
+                : RAMPART_BASE_HITS_PER_EPOCH * epoch;
+
+            const lowRampart = creep.pos.findClosestByRange(FIND_STRUCTURES, {
+                filter: (s) =>
+                    (s.structureType === STRUCTURE_RAMPART || s.structureType === STRUCTURE_WALL) &&
+                    s.hits < maxHitsCap &&
+                    s.hits < s.hitsMax
+            });
+
+            if (lowRampart) {
+                sayOnce(creep, 'GM');
+                if (creep.repair(lowRampart) === ERR_NOT_IN_RANGE) {
+                    creep.moveTo(lowRampart, moveOpts);
                 }
+                return;
             }
         }
 
-        // Stage 10: Default fallback to upgrade the controller while below RCL 8.
-        else if (creep.room.controller && currentRCL < 8 && creep.upgradeController(creep.room.controller) === ERR_NOT_IN_RANGE) {
-            creep.moveTo(creep.room.controller, MOVE_OPTS);
+        // Stage 9: Stage at soonest-respawning depleted source or upgrade when storageState === 1 or RCL 8
+        if (storageState === 1 || currentRCL === 8) {
+            const nextSource = findSoonestRegeneratingSource(creep.room);
+            if (nextSource) {
+                if (nextSource.ticksToRegeneration > SMADS.get(roomName)) {
+                    if (creep.room.controller && creep.upgradeController(creep.room.controller) === ERR_NOT_IN_RANGE) {
+                        creep.moveTo(creep.room.controller, moveOpts);
+                    }
+                } else {
+                    creep.moveTo(nextSource, moveOpts);
+                }
+                return;
+            }
+        }
+
+        // Stage 10: Default fallback to upgrade controller below RCL 8
+        if (creep.room.controller && currentRCL < 8) {
+            if (creep.upgradeController(creep.room.controller) === ERR_NOT_IN_RANGE) {
+                creep.moveTo(creep.room.controller, moveOpts);
+            }
         }
     }
 };

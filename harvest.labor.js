@@ -1,74 +1,58 @@
-var storageEnergyManagement = require('tick.storageEnergyManagement');
-var terminalManagement = require('tick.terminalEnergyManagement');
-var factoryManagement = require('tick.factoryManagement');
+const terminalManagement = require('tick.terminalEnergyManagement');
+const factoryManagement = require('tick.factoryManagement');
 const resolutionManagement = require('tick.resolutionManagement');
 
-const MOVE_OPTS = resolutionManagement.getMoveOpts();
 const MIN_WORK_ENERGY_RATIO = 0.5;
 const EMERGENCY_REPAIR_THRESHOLD = 50;
 
-/**
- * Transfers energy from a target structure or moves the creep within range.
- * @param {Creep} creep
- * @param {Structure} target
- * @returns {boolean} True if an action or movement was issued.
- */
-function withdrawEnergy(creep, target) {
-    if (!target || target.store.getUsedCapacity(RESOURCE_ENERGY) <= 0) {
+function withdrawEnergy(creep, target, moveOpts) {
+    if (!target || !target.store || target.store.getUsedCapacity(RESOURCE_ENERGY) <= 0) {
         return false;
     }
-    if (creep.withdraw(target, RESOURCE_ENERGY) === ERR_NOT_IN_RANGE) {
-        creep.moveTo(target, MOVE_OPTS);
+    const result = creep.withdraw(target, RESOURCE_ENERGY);
+    if (result === ERR_NOT_IN_RANGE) {
+        creep.moveTo(target, moveOpts);
+        return true;
     }
-    return true;
+    return result === OK;
 }
 
-/**
- * Finds the nearest non-empty energy container when spawn replenishment is active.
- * @param {Creep} creep
- * @param {number|string} spawnState
- * @returns {StructureContainer|null}
- */
-function findAvailableContainer(creep, spawnState) {
-    if (spawnState != 1) {
-        return null;
-    }
+function findAvailableContainer(creep) {
     return creep.pos.findClosestByRange(FIND_STRUCTURES, {
-        filter: (s) => s.structureType === STRUCTURE_CONTAINER &&
+        filter: (s) =>
+            s.structureType === STRUCTURE_CONTAINER &&
             s.store.getUsedCapacity(RESOURCE_ENERGY) > 0
     });
 }
 
-/**
- * Finds an owned factory containing energy when factory withdrawal is enabled.
- * @param {Room} room
- * @param {number|string} factoryState
- * @returns {StructureFactory|null}
- */
-function findAvailableFactory(room, factoryState) {
-    if (factoryState != 0) {
-        return null;
-    }
+function findAvailableFactory(room) {
     const factories = room.find(FIND_MY_STRUCTURES, {
-        filter: (s) => s.structureType === STRUCTURE_FACTORY &&
+        filter: (s) =>
+            s.structureType === STRUCTURE_FACTORY &&
             s.store.getUsedCapacity(RESOURCE_ENERGY) > 0
     });
     return factories.length > 0 ? factories[0] : null;
 }
 
-/**
- * Stages at the soonest-regenerating depleted source, or switches to working if non-empty.
- * @param {Creep} creep
- * @param {boolean} isEmpty
- */
-function handleDepletedFallback(creep, isEmpty) {
-    const spentSources = creep.room.find(FIND_SOURCES).filter(
-        (s) => s.energy === 0 && s.ticksToRegeneration !== undefined
-    );
+function handleDepletedFallback(creep, isEmpty, moveOpts) {
+    const sources = creep.room.find(FIND_SOURCES);
+    let soonestSource = null;
+    let minTicks = Infinity;
 
-    if (spentSources.length > 0) {
-        spentSources.sort((a, b) => a.ticksToRegeneration - b.ticksToRegeneration);
-        creep.moveTo(spentSources[0], MOVE_OPTS);
+    for (let i = 0; i < sources.length; i++) {
+        const s = sources[i];
+        if (
+            s.energy === 0 &&
+            s.ticksToRegeneration !== undefined &&
+            s.ticksToRegeneration < minTicks
+        ) {
+            minTicks = s.ticksToRegeneration;
+            soonestSource = s;
+        }
+    }
+
+    if (soonestSource) {
+        creep.moveTo(soonestSource, moveOpts);
     } else if (!isEmpty && creep.memory) {
         creep.memory.working = true;
     }
@@ -85,6 +69,7 @@ module.exports = {
             return;
         }
 
+        const moveOpts = resolutionManagement.getMoveOpts();
         const storageState = roomMemory.storageState;
         const spawnState = roomMemory.spawnState;
         const repairState = roomMemory.repairState;
@@ -96,46 +81,53 @@ module.exports = {
         const isEmpty = usedEnergy === 0;
 
         const storage = creep.room.storage;
-        const terminal = creep.room.terminal;
-        const container = findAvailableContainer(creep, spawnState);
-        const factory = findAvailableFactory(creep.room, factoryState);
 
         // 1. Withdrawal: Emergency Repair Austerity
-        if (repairState > EMERGENCY_REPAIR_THRESHOLD && withdrawEnergy(creep, storage)) {
+        if (repairState > EMERGENCY_REPAIR_THRESHOLD && withdrawEnergy(creep, storage, moveOpts)) {
             return;
         }
 
         // 2. Primary Action: Harvest Active Source
         if (source) {
-            if (creep.harvest(source) === ERR_NOT_IN_RANGE) {
-                creep.moveTo(source, MOVE_OPTS);
+            const harvestResult = creep.harvest(source);
+            if (harvestResult === ERR_NOT_IN_RANGE) {
+                creep.moveTo(source, moveOpts);
+                return;
             }
-            return;
+            if (harvestResult === OK) {
+                return;
+            }
         }
 
         // 3. Withdrawal: Storage
-        if (storageState == 0 && withdrawEnergy(creep, storage)) {
+        if (storageState === 0 && withdrawEnergy(creep, storage, moveOpts)) {
             return;
         }
 
-        // 4. Withdrawal: Containers
-        if (spawnState == 1 && withdrawEnergy(creep, container)) {
-            return;
+        // 4. Withdrawal: Containers (lazy-evaluated)
+        if (spawnState === 1) {
+            const container = findAvailableContainer(creep);
+            if (withdrawEnergy(creep, container, moveOpts)) {
+                return;
+            }
         }
 
         // 5. Withdrawal: Terminal
-        if (terminalState == 1 && withdrawEnergy(creep, terminal)) {
+        if (terminalState === 1 && withdrawEnergy(creep, creep.room.terminal, moveOpts)) {
             return;
         }
 
-        // 6. Withdrawal: Factory
-        if (factoryState == 0 && withdrawEnergy(creep, factory)) {
-            return;
+        // 6. Withdrawal: Factory (lazy-evaluated)
+        if (factoryState === 0) {
+            const factory = findAvailableFactory(creep.room);
+            if (withdrawEnergy(creep, factory, moveOpts)) {
+                return;
+            }
         }
 
         // 7. Fallback: Stage at next regenerating source when below half capacity
         if (isEmpty || usedEnergy < totalCapacity * MIN_WORK_ENERGY_RATIO) {
-            handleDepletedFallback(creep, isEmpty);
+            handleDepletedFallback(creep, isEmpty, moveOpts);
             return;
         }
 

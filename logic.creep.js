@@ -53,7 +53,7 @@ const LABOR_ROLES = {
 };
 
 // Roles safe to pause for 1 tick if CPU bucket drops critically low (< 500)
-const THROTTLEABLE_LABOR_ROLES = new Set(['upgrader', 'upgraders', 'feeder','extractor', 'retired']);
+const THROTTLEABLE_LABOR_ROLES = new Set([ 'builder', 'extractor', 'retired']);
 
 module.exports = {
     run: function(bucket = 10000) {
