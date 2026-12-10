@@ -22,7 +22,7 @@ function syncClaimQueue(roomName, currentRCL, hasSpawn, isOwned) {
         Memory.claimRoom = [];
     }
 
-    // Remove room once pioneer/claim requirements are met (owned + spawn + RCL >= 5)
+    // Remove room once claim/pioneer requirements are met (owned + spawn + RCL >= claimRoomMinimumRCL)
     if (isOwned && hasSpawn && currentRCL >= claimRoomMinimumRCL) {
         Memory.claimRoom = Memory.claimRoom.filter(r => r !== roomName);
     }
@@ -42,8 +42,9 @@ function enqueueClaimRoom(roomName) {
     if (!Memory.claimRoom.includes(roomName)) {
         Memory.claimRoom.push(roomName);
     }
-    Memory.claimRoomName = Memory.claimRoom[0];
+    Memory.claimRoomName = Memory.claimRoom[0] || null;
 }
+
 function validateCache(roomName) {
     if (!global.roomCache) global.roomCache = {};
     if (!global.roomCache[roomName] || global.roomCache[roomName].tick !== Game.time) {
@@ -72,11 +73,12 @@ module.exports = {
     run: function(gameTime, bucket) {
         const shardName = Game.shard.name;
         const isShardX = (shardName === 'shardX');
+
         // Ensure top-level Memory objects exist once per tick
         if (!Memory.rooms) Memory.rooms = {};
         if (!Array.isArray(Memory.claimRoom)) Memory.claimRoom = [];
         if (Memory.needClaim === undefined) Memory.needClaim = 0;
-        
+
         // Hoist loop-invariant resolution and bucket checks outside the room loop
         const executionProbability = resolutionManagement.getScaleProbability();
         const dynamicBucketThreshold = 500 + (gameTime % 1500);
@@ -96,9 +98,13 @@ module.exports = {
             const hostiles = getHostiles(room);
             const hasHostiles = hostiles.length > 0;
             const spawnsInRoom = getSpawns(room);
+            const hasSpawn = spawnsInRoom.length > 0;
 
             // 1. State & Memory Initialization
             this._initializeRoomMemory(roomName, currentRCL);
+
+            // Sync claim queue state for owned rooms so completed rooms are pruned and claimRoomName updates
+            syncClaimQueue(roomName, currentRCL, hasSpawn, true);
 
             // 2. Automated Defense Management Integration
             if (hasHostiles) {
@@ -109,9 +115,12 @@ module.exports = {
             ticker.tocker(roomName, gameTime, hostiles);
 
             // 4. Defensive Structures
-            if (hasSufficientBucket || hasHostiles || repairManagement.get(roomName) > 0){
-            tower.run(roomName, hostiles, currentRCL);
-            if ( !hasHostiles) {rampartManagement.manageRamparts(room);}}
+            if (hasSufficientBucket || hasHostiles || repairManagement.get(roomName) > 0) {
+                tower.run(roomName, hostiles, currentRCL);
+                if (!hasHostiles) {
+                    rampartManagement.manageRamparts(room);
+                }
+            }
 
             // 5. Terminal Commerce Execution (Probabilistic & Shard-based CPU scaling)
             if (
@@ -120,20 +129,25 @@ module.exports = {
             ) {
                 terminalMarket.tick(room, roomName, currentRCL, bucket);
             }
+
             const frequentUpdateLimiter = resolutionManagement.getMidwifeLimiter();
-            const roomIsImportant =  (gameTime % Math.ceil(frequentUpdateLimiter/8) === 0) &&  (((Memory.needPioneer == 1 || Memory.needClaim == 1) && Memory.motherRoom == roomName) || (Memory.atWar == 1 && Memory.fatherRoom == roomName))
+            const roomIsImportant =
+                (gameTime % Math.ceil(frequentUpdateLimiter / 8) === 0) &&
+                (((Memory.needPioneer == 1 || Memory.needClaim == 1) && Memory.motherRoom == roomName) ||
+                    (Memory.atWar == 1 && Memory.fatherRoom == roomName));
+
             // 6. Spawner & Safe Mode Logic
-            if (spawnsInRoom.length > 0) {
-                if ( gameTime %  Math.ceil(frequentUpdateLimiter) === 0 || (roomIsImportant)){// Note: spawnEnergyManagement.tick(roomName) is already called inside Midwife.run()
+            if (hasSpawn) {
+                if (gameTime % Math.ceil(frequentUpdateLimiter) === 0 || roomIsImportant) {
+                    // Note: spawnEnergyManagement.tick(roomName) is already called inside Midwife.run()
                     const energy = room.energyAvailable;
                     const discretionaryEnergy = room.energyCapacityAvailable;
-    
+
                     Midwife.run(room, roomName, spawnsInRoom[0], spawnsInRoom, energy, discretionaryEnergy, currentRCL, bucket);
-    
+
                     if (hasHostiles) {
                         this._manageSafeMode(room, roomName, hostiles, currentRCL, shardName);
                     }
-                    
                 }
             } else {
                 // Failsafe: Trigger pioneer logic if spawn is destroyed

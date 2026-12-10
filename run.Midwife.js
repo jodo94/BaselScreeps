@@ -1,10 +1,10 @@
 /*
- * Module: Run.Midwife
- * Description: Main spawning logic controller.
+- Module: Run.Midwife
+- Description: Main spawning logic controller.
  *
- * Usage:
- * var mod = require('run.Midwife');
- * mod.run(room, roomName, spawn, spawnsInRoom, energy, discretionaryEnergy, currentRCL, bucket);
+- Usage:
+- var mod = require('run.Midwife');
+- mod.run(room, roomName, spawn, spawnsInRoom, energy, discretionaryEnergy, currentRCL, bucket);
  */
 
 // ====================================================================
@@ -29,12 +29,15 @@ const isLocalMineralProfitable = require('tick.isLocalMineralProfitable');
 const isHarvestingExhaustingCPU = require('tick.isHarvestingExhaustingCPU');
 const resolutionManagement = require('tick.resolutionManagement');
 
+const PIONEERS_PER_CLAIM_ROOM = 2;
+const ROUND_ROBIN_CLAIM_ROOMS = true; // Set to false to shift/remove instead of cycling to the back
+
 // ====================================================================
 // HELPER FUNCTIONS
 // ====================================================================
 
 /**
- * Checks whether any spawn in the room is currently spawning a specific role.
+- Checks whether any spawn in the room is currently spawning a specific role.
  */
 function isRoleSpawning(spawnsInRoom, role) {
     return spawnsInRoom.some(
@@ -43,7 +46,39 @@ function isRoleSpawning(spawnsInRoom, role) {
 }
 
 /**
- * Aggregates creep counts and harvester TTL metrics for the room.
+- Rotates Memory.claimRoom once enough pioneers have been spawned for the current head room.
+ */
+function advanceClaimRoomAfterPioneerSpawn() {
+    if (!Array.isArray(Memory.claimRoom) || Memory.claimRoom.length === 0) {
+        Memory.claimRoomName = null;
+        return;
+    }
+
+    if (!Memory.claimRoomPioneerCount || typeof Memory.claimRoomPioneerCount !== 'object') {
+        Memory.claimRoomPioneerCount = {};
+    }
+
+    const currentRoom = Memory.claimRoom[0];
+    const nextCount = (Memory.claimRoomPioneerCount[currentRoom] || 0) + 1;
+
+    if (nextCount >= PIONEERS_PER_CLAIM_ROOM) {
+        delete Memory.claimRoomPioneerCount[currentRoom];
+        const completedRoom = Memory.claimRoom.shift();
+        if (ROUND_ROBIN_CLAIM_ROOMS && completedRoom && !Memory.claimRoom.includes(completedRoom)) {
+            Memory.claimRoom.push(completedRoom);
+        }
+    } else {
+        Memory.claimRoomPioneerCount[currentRoom] = nextCount;
+    }
+
+    Memory.claimRoomName = Memory.claimRoom[0] || null;
+    if (Memory.claimRoom.length === 0) {
+        Memory.needPioneer = 0;
+    }
+}
+
+/**
+- Aggregates creep counts and harvester TTL metrics for the room.
  */
 function getCreepCensus(roomName, spawnsInRoom) {
     const sizeOfLaborForce = _.sum(Game.creeps, c =>
@@ -96,7 +131,7 @@ function getCreepCensus(roomName, spawnsInRoom) {
 }
 
 /**
- * Gathers room structure states, external module states, and link configurations.
+- Gathers room structure states, external module states, and link configurations.
  */
 function getRoomState(room, roomName, currentRCL) {
     const roomMemory = Memory.rooms[roomName];
@@ -111,7 +146,7 @@ function getRoomState(room, roomName, currentRCL) {
     const spawnState = spawnEnergyManagement.get(roomName);
     const repairState = repairManagement.get(roomName);
     const siteState = constructionManagement.get(roomName);
-  
+
     const structuresNeedingEnergy = room.find(FIND_MY_STRUCTURES, {
         filter: s =>
             (s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_EXTENSION) &&
@@ -180,7 +215,7 @@ function getRoomState(room, roomName, currentRCL) {
 }
 
 /**
- * Computes intended retirement age based on room workload, RCL, and wall metrics.
+- Computes intended retirement age based on room workload, RCL, and wall metrics.
  */
 function calculateRetirementAge(
     room,
@@ -227,16 +262,16 @@ function calculateRetirementAge(
     if (retirementAge < 150) {
         retirementAge = 150;
     }
-    
+
     if (hasActiveWorkload || (numberOfUpgraders == 1 && rcl == 8)) {
         retirementAge = 0;
-    } 
+    }
 
     return retirementAge;
 }
 
 /**
- * Evaluates whether the room meets all criteria to spawn a mineral extractor creep.
+- Evaluates whether the room meets all criteria to spawn a mineral extractor creep.
  */
 function evaluateExtractorEligibility(room, roomName, rcl, numberOfExtractors) {
     const terminalExists = room.terminal !== undefined;
@@ -263,7 +298,7 @@ function evaluateExtractorEligibility(room, roomName, rcl, numberOfExtractors) {
 }
 
 /**
- * Computes labor force limits, spawning age thresholds, and composite economic flags.
+- Computes labor force limits, spawning age thresholds, and composite economic flags.
  */
 function calculateEconomicMetrics(room, roomName, energy, state, census) {
     const resolution = resolutionManagement.get();
@@ -378,16 +413,18 @@ function calculateEconomicMetrics(room, roomName, energy, state, census) {
 }
 
 /**
- * Handles expansion spawning (Pioneers, Claimers, ClaimGuards) for the designated motherRoom.
+- Handles expansion spawning (Pioneers, Claimers, ClaimGuards) for the designated motherRoom.
  */
 function handleMotherRoomSpawning(activeSpawn, spawnsInRoom, roomName, rcl, energy, discretionaryEnergy) {
     if (Memory.needPioneer == 1) {
         const isSpawningPioneer = isRoleSpawning(spawnsInRoom, 'pioneer');
         if (Memory.globalNumberOfPioneers < 2 && !isSpawningPioneer) {
-            activeSpawn.createCustomCreep(rcl, energy, 'labor', 'pioneer', roomName);
+            const status = activeSpawn.createCustomCreep(rcl, energy, 'labor', 'pioneer', roomName);
+            if (status === OK) {
+                advanceClaimRoomAfterPioneerSpawn();
+            }
         }
     } else if (Memory.needClaim == 1 && roomName == Memory.motherRoom) {
-        
         const numberOfClaims = _.sum(
             Game.creeps,
             c => c.memory.role === 'claim' && c.memory.homeRoom === roomName
@@ -401,17 +438,15 @@ function handleMotherRoomSpawning(activeSpawn, spawnsInRoom, roomName, rcl, ener
         const isSpawningClaimGuard = isRoleSpawning(spawnsInRoom, 'claimGuard');
 
         if (numberOfClaimGuards < 1 && !isSpawningClaimGuard) {
-          
             activeSpawn.createCustomCreep(rcl, discretionaryEnergy, 'military', 'claimGuard', roomName);
         } else if (numberOfClaims < 1 && !isSpawningClaim) {
- 
             activeSpawn.createCustomCreep(rcl, discretionaryEnergy, 'military', 'claim', roomName);
         }
     }
 }
 
 /**
- * Handles emergency decoy/guard spawning during high defense states.
+- Handles emergency decoy/guard spawning during high defense states.
  */
 function handleDefenseSpawning(activeSpawn, room, roomName, defenseMode, energy) {
     const numberOfDecoys = _.sum(
@@ -429,15 +464,19 @@ function handleDefenseSpawning(activeSpawn, room, roomName, defenseMode, energy)
         );
     }
 }
+
 function handleOffensiveSpawning(activeSpawn, spawnsInRoom, roomName, rcl, energy, discretionaryEnergy) {
     if (Memory.globalNumberOfVanguards < 8) {
-        if (Math.random() > 0.5){activeSpawn.createCustomCreep(rcl, discretionaryEnergy, 'military', 'Vanguard', roomName);}
-        else {activeSpawn.createCustomCreep(rcl, discretionaryEnergy, 'decoy', 'Vanguard', roomName);}
-    } 
+        if (Math.random() > 0.5) {
+            activeSpawn.createCustomCreep(rcl, discretionaryEnergy, 'military', 'Vanguard', roomName);
+        } else {
+            activeSpawn.createCustomCreep(rcl, discretionaryEnergy, 'decoy', 'Vanguard', roomName);
+        }
+    }
 }
 
 /**
- * Evaluates spawning priorities in strict sequence and dispatches creep creation.
+- Evaluates spawning priorities in strict sequence and dispatches creep creation.
  */
 function executeSpawningPriority(
     activeSpawn,
@@ -471,7 +510,7 @@ function executeSpawningPriority(
         youngestLaborTtl <= matingAge &&
         (rcl < 8 ||
             ((terminalState != 1 ||
-            storageState == 1) || //&&
+            storageState == 1) ||
             (isFeederRequired && !isHarvestingExhaustingCPU.get(roomName))));
 
     const shouldSpawnFeeder = isFeederRequired && (areContainersSaturated || isEconomyCritical);
@@ -487,7 +526,7 @@ function executeSpawningPriority(
         counts.upgrader < 1 &&
         !spawning.upgrader &&
         (rcl === 8 || hasLinks === 1) &&
-        ((storageState == 0 && terminalState == 1 && (isDefenseMaxed  || (SMAWTHDeltaEra >= 0.75*smawthLimit && storageState == 0 && Memory.linearResolutionScale <= 1) )) || 
+        ((storageState == 0 && terminalState == 1 && (isDefenseMaxed || (SMAWTHDeltaEra >= 0.75 * smawthLimit && storageState == 0 && Memory.linearResolutionScale <= 1))) ||
             room.controller.ticksToDowngrade < downgradeFactor * rcl);
 
     const shouldSpawnStandardUpgrader =
@@ -496,7 +535,6 @@ function executeSpawningPriority(
         ((counts.feeder > 0 &&
         !spawning.upgrader &&
         SMAWTHDeltaEra >= Math.min(smawthLimit, 200000) &&
-        //hasLinks === 1 &&
         defenseMode <= 5) ||
         room.controller.ticksToDowngrade < downgradeFactor * rcl) &&
         counts.upgrader < 1;
@@ -514,8 +552,8 @@ function executeSpawningPriority(
         activeSpawn.createCustomCreep(rcl, discretionaryEnergy, 'labor', 'upgrader', roomName);
     } else if (shouldSpawnStandardUpgrader) {
         activeSpawn.createCustomCreep(rcl, energy, 'labor', 'upgrader', roomName);
-    } else if (Memory.atWar == 1  && Memory.fatherRoom == roomName && sizeOfLaborForce > 0){
-    handleOffensiveSpawning(activeSpawn, spawnsInRoom, roomName, rcl, energy, discretionaryEnergy);
+    } else if (Memory.atWar == 1 && Memory.fatherRoom == roomName && sizeOfLaborForce > 0) {
+        handleOffensiveSpawning(activeSpawn, spawnsInRoom, roomName, rcl, energy, discretionaryEnergy);
     } else if (roomName == Memory.motherRoom && rcl > 5 && spawnState < 1) {
         handleMotherRoomSpawning(activeSpawn, spawnsInRoom, roomName, rcl, energy, discretionaryEnergy);
     } else if (defenseMode >= 10) {
@@ -524,7 +562,7 @@ function executeSpawningPriority(
 }
 
 /**
- * Outputs periodic and debug-mode telemetry to the console.
+- Outputs periodic and debug-mode telemetry to the console.
  */
 function logDiagnostics(room, roomName, energy, state, census, metrics) {
     const debugMode = Memory.debug;
@@ -554,7 +592,7 @@ function logDiagnostics(room, roomName, energy, state, census, metrics) {
 
         console.log("--- Labor Metrics ---");
         console.log(
-            `LFS: ${sizeOfLaborForce} | Max LFS: ${maxLFS.toFixed(2)} (Ceil: ${Math.ceil(maxLFS)}) | Youngest Labor TTL: ${youngestLaborTtl} | Mating Age: ${matingAge} | RetirementAge: ${ Memory.rooms[roomName].retirementAge} | SMADSResult: ${SMADSResult.toFixed(1)} | NaturalSMADS:  ${NaturalSMADS.toFixed(1)}`
+            `LFS: ${sizeOfLaborForce} | Max LFS: ${maxLFS.toFixed(2)} (Ceil: ${Math.ceil(maxLFS)}) | Youngest Labor TTL: ${youngestLaborTtl} | Mating Age: ${matingAge} | RetirementAge: ${Memory.rooms[roomName].retirementAge} | SMADSResult: ${SMADSResult.toFixed(1)} | NaturalSMADS:  ${NaturalSMADS.toFixed(1)}`
         );
 
         console.log(
@@ -600,15 +638,15 @@ function logDiagnostics(room, roomName, energy, state, census, metrics) {
 
 module.exports = {
     /**
-     * Main spawning logic function.
-     * @param {Room} room - The room object.
-     * @param {string} roomName - The name of the room.
-     * @param {StructureSpawn} primarySpawn - The passed primary spawn (may be overridden).
-     * @param {StructureSpawn[]} spawnsInRoom - Array of all spawns in the room.
-     * @param {number} energy - Current available energy.
-     * @param {number} discretionaryEnergy - Total energy capacity.
-     * @param {number} currentRCL - Room Controller Level.
-     * @param {number} bucket - Current CPU bucket.
+- Main spawning logic function.
+- @param {Room} room - The room object.
+- @param {string} roomName - The name of the room.
+- @param {StructureSpawn} primarySpawn - The passed primary spawn (may be overridden).
+- @param {StructureSpawn[]} spawnsInRoom - Array of all spawns in the room.
+- @param {number} energy - Current available energy.
+- @param {number} discretionaryEnergy - Total energy capacity.
+- @param {number} currentRCL - Room Controller Level.
+- @param {number} bucket - Current CPU bucket.
      */
     run: function(room, roomName, primarySpawn, spawnsInRoom, energy, discretionaryEnergy, currentRCL, bucket) {
         // 0. Validation & Setup

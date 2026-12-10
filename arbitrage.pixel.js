@@ -40,7 +40,7 @@ module.exports = {
         const pixelCount = (Game.resources && Game.resources[PIXEL]) || (Game.market && Game.market.credits ? 0 : 0); // fallback safety
         let currentPixels = Game.resources && Game.resources[PIXEL] ? Game.resources[PIXEL] : 0;
 
-        if (Era % 222 == 0 || !Memory.TreasurySolvent  ) {
+        if (Era % 444 == 0 || !Memory.TreasurySolvent  ) {
             minAcceptableSellPrice = Math.min(historicalAvg * 0.66);
         }
         
