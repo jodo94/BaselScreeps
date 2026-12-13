@@ -2,12 +2,53 @@ const NameGenerator = require('creepNames');
 const storageEnergyManagement = require('tick.storageEnergyManagement');
 
 const MAX_CREEP_PARTS = 50;
+const BODY_PART_COSTS = {
+    [MOVE]: 50,
+    [WORK]: 100,
+    [CARRY]: 50,
+    [ATTACK]: 80,
+    [RANGED_ATTACK]: 150,
+    [HEAL]: 250,
+    [CLAIM]: 600,
+    [TOUGH]: 10
+};
+
+function getBodyCost(body) {
+    if (!Array.isArray(body)) {
+        return Infinity;
+    }
+    let total = 0;
+    for (let i = 0; i < body.length; i++) {
+        total += BODY_PART_COSTS[body[i]] || 0;
+    }
+    return total;
+}
 
 function pushParts(body, partType, count) {
     const safeCount = Math.max(0, Math.floor(count));
     for (let i = 0; i < safeCount; i++) {
+        if (body.length >= MAX_CREEP_PARTS) {
+            break;
+        }
         body.push(partType);
     }
+}
+
+function buildStandardLaborBody(energy, minUnits = 1, maxUnits = 16) {
+    const unitCost = 200; // 1 CARRY (50) + 1 WORK (100) + 1 MOVE (50)
+    const affordableUnits = Math.floor((Number.isFinite(energy) ? energy : 0) / unitCost);
+    const maxSafeUnits = Math.min(maxUnits, Math.floor(MAX_CREEP_PARTS / 3));
+    const units = Math.min(maxSafeUnits, affordableUnits);
+
+    if (units < minUnits) {
+        return [];
+    }
+
+    const body = [];
+    pushParts(body, CARRY, units);
+    pushParts(body, WORK, units);
+    pushParts(body, MOVE, units);
+    return body;
 }
 
 function buildFeederBody(energy, roomName) {
@@ -15,7 +56,7 @@ function buildFeederBody(energy, roomName) {
     const costCarryUnit = 100; // 50 CARRY + 50 MOVE
     const minFeederEnergy = costWorkUnit + costCarryUnit; // 200
 
-    if (energy < minFeederEnergy) {
+    if (!Number.isFinite(energy) || energy < minFeederEnergy) {
         return null;
     }
 
@@ -31,7 +72,7 @@ function buildFeederBody(energy, roomName) {
         currentEnergy -= costCarryUnit;
     }
 
-    const denominator = (Game.shard.name === 'shard3' && roomName === Memory.fatherRoom) ? 1 : 1.5;
+    const denominator = (Game.shard && Game.shard.name === 'shard3' && roomName === Memory.fatherRoom) ? 1 : 1.5;
     const finalWork = Math.max(1, workCount);
     const finalCarry = Math.max(1, Math.ceil(carryCount / denominator));
     const finalMove = Math.max(1, Math.ceil(moveCount / denominator));
@@ -49,7 +90,7 @@ function buildFeederBody(energy, roomName) {
 
 function buildClaimerBody(energy) {
     const costClaimUnit = 600 + (50 * 4); // 800 (1 CLAIM + 4 MOVE)
-    if (energy < costClaimUnit) {
+    if (!Number.isFinite(energy) || energy < costClaimUnit) {
         return [];
     }
 
@@ -80,6 +121,10 @@ function buildCombatGuardBody(energy) {
     const costRangedUnit = 150 + 50; // 200
     const costToughUnit = 10 + 50;   // 60
     const bundleCost = costHealUnit + costAttackUnit + costRangedUnit; // 630
+
+    if (!Number.isFinite(energy) || energy < costAttackUnit) {
+        return [];
+    }
 
     let currentEnergy = energy;
     let healCount = 0;
@@ -129,6 +174,10 @@ function buildStargateGuardBody(energy) {
     const costRangedUnit = 150 + (50 * 2); // 250
     const bundleCost = costHealUnit + (2 * costRangedUnit); // 850
 
+    if (!Number.isFinite(energy) || energy < costAttackUnit) {
+        return [];
+    }
+
     let currentEnergy = energy;
     let healCount = 0;
     let attackCount = 0;
@@ -141,7 +190,7 @@ function buildStargateGuardBody(energy) {
         currentEnergy -= costHealUnit;
     }
 
-    if (currentEnergy >= costRangedUnit && (healCount + attackCount + rangedCount + moveCount + 3) <= MAX_CREEP_PARTS) {
+    if (currentEnergy >= costAttackUnit && (healCount + attackCount + rangedCount + moveCount + 3) <= MAX_CREEP_PARTS) {
         attackCount += 1;
         moveCount += 2;
         currentEnergy -= costAttackUnit;
@@ -162,8 +211,24 @@ function buildStargateGuardBody(energy) {
     return body;
 }
 
+function buildDismantlerBody(energy) {
+    // Minimum viable dismantler: 1 WORK (100) + 1 MOVE (50) = 150
+    if (!Number.isFinite(energy) || energy < 150) {
+        return [];
+    }
+
+    const maxUnits = Math.min(16, Math.floor(energy / 150));
+    const workCount = Math.max(1, Math.min(25, Math.ceil(maxUnits / 2)));
+    const moveCount = Math.max(1, Math.min(MAX_CREEP_PARTS - workCount, workCount));
+
+    const body = [];
+    pushParts(body, WORK, workCount);
+    pushParts(body, MOVE, moveCount);
+    return body;
+}
+
 function buildUpgraderBody(energy, SMADSResult) {
-    if (energy < 200) {
+    if (!Number.isFinite(energy) || energy < 200) {
         return [];
     }
 
@@ -197,7 +262,7 @@ function buildUpgraderBody(energy, SMADSResult) {
         currentEnergy -= 50;
     }
 
-    const denominator = SMADSResult > 10 ? 2 : 1;
+    const denominator = (Number.isFinite(SMADSResult) && SMADSResult > 10) ? 2 : 1;
     const finalWork = Math.max(1, Math.ceil(workCount / (2 * denominator)));
     const totalParts = finalWork + carryCount + moveCount;
     if (totalParts > MAX_CREEP_PARTS) {
@@ -211,79 +276,110 @@ function buildUpgraderBody(energy, SMADSResult) {
     return body;
 }
 
-module.exports = function() {
-    StructureSpawn.prototype.createCustomCreep = function(rcl, energy, branchName, roleName, roomName, repairState, SMADSResult) {
-        const storageState = storageEnergyManagement.get(roomName);
-        const currentRCL = rcl;
-        let startToken = 0;
-        let creepName = NameGenerator.getRandomName();
-        const capitalRoom = Memory.capitalRoom;
-
-        const baseParts = Math.min(16, Math.floor(energy / 200));
-        const moveParts = baseParts;
-        let body = [];
-
-        if (branchName === 'decoy') {
-            body = [MOVE, MOVE, MOVE, RANGED_ATTACK, HEAL, ATTACK];
-        } else if (roleName === 'feeder') {
-            const feederBody = buildFeederBody(energy, roomName);
-            if (!feederBody) {
-                return ERR_NOT_ENOUGH_ENERGY;
-            }
-            body = feederBody;
-        } else if (branchName === 'military') {
-            startToken = 1;
-            if (roleName === 'unionRecon') {
-                body = [MOVE, MOVE, ATTACK];
-            } else if (roleName === 'reserver' || roleName === 'claim') {
-                body = buildClaimerBody(energy);
-            } else if (roleName === 'dismantler' || roleName === 'VanguardDismantler') {
-                pushParts(body, TOUGH, Math.ceil(baseParts / 16));
-                pushParts(body, WORK, baseParts / 8);
-                pushParts(body, MOVE, baseParts / 2);
-            } else if (roleName === 'claimGuard' || roleName === 'unionGuard' || roleName === 'Vanguard') {
-                body = buildCombatGuardBody(energy);
-            }
-        } else if (branchName === 'labor') {
-            const isStandardLabor =
-                roleName === 'harvester' ||
-                roleName === 'pioneer' ||
-                roleName === 'builder' ||
-                roleName === 'extractor' ||
-                roleName === 'retired' ||
-                (roleName === 'broker' && roomName === capitalRoom) ||
-                (roleName === 'upgrader' && currentRCL === 8 && storageState === 0);
-
-            if (isStandardLabor) {
-                pushParts(body, CARRY, baseParts);
-                pushParts(body, WORK, baseParts);
-                pushParts(body, MOVE, Math.ceil(moveParts));
-            } else if (roleName === 'upgrader' && currentRCL === 8 && storageState === 1) {
-                pushParts(body, CARRY, baseParts / 4);
-                pushParts(body, WORK, baseParts / 4);
-                pushParts(body, MOVE, Math.ceil(moveParts / 4));
-            } else if (roleName === 'upgrader' && currentRCL < 8) {
-                body = buildUpgraderBody(energy, SMADSResult);
-            }
-        } else if (branchName === 'stargate') {
-            creepName = `${branchName}${roleName}`;
-            if (roleName === 'reserver' || roleName === 'claim') {
-                body = buildClaimerBody(energy);
-            } else if (roleName === 'guard') {
-                body = buildStargateGuardBody(energy);
-            } else if (roleName === 'pioneer') {
-                pushParts(body, CARRY, baseParts / 3);
-                pushParts(body, WORK, baseParts / 3);
-                pushParts(body, MOVE, baseParts);
-            }
+function generateUniqueCreepName(baseName, roomName) {
+    const epoch = (Memory.rooms && Memory.rooms[roomName] && Memory.rooms[roomName].Epoch) || 0;
+    const prefix = `${baseName || 'Creep'}_${Game.time % 3000}_${epoch}`;
+    if (!Game.creeps[prefix]) {
+        return prefix;
+    }
+    for (let i = 1; i <= 20; i++) {
+        const candidate = `${prefix}_${i}`;
+        if (!Game.creeps[candidate]) {
+            return candidate;
         }
+    }
+    return `${prefix}_${Math.floor(Math.random() * 10000)}`;
+}
 
-        if (!Array.isArray(body) || body.length === 0 || body.length > MAX_CREEP_PARTS) {
+function resolveBody(spawn, rcl, energy, branchName, roleName, roomName, SMADSResult) {
+    const storageState = storageEnergyManagement.get(roomName);
+    const currentRCL = rcl;
+    const baseParts = Math.min(16, Math.max(1, Math.floor((Number.isFinite(energy) ? energy : 0) / 200)));
+    const capitalRoom = Memory.capitalRoom;
+    let body = [];
+
+    if (branchName === 'decoy') {
+        body = [MOVE, MOVE, MOVE, RANGED_ATTACK, HEAL, ATTACK];
+    } else if (roleName === 'feeder') {
+        return buildFeederBody(energy, roomName);
+    } else if (branchName === 'military') {
+        if (roleName === 'unionRecon') {
+            body = [MOVE, MOVE, ATTACK];
+        } else if (roleName === 'reserver' || roleName === 'claim') {
+            body = buildClaimerBody(energy);
+        } else if (roleName === 'dismantler' || roleName === 'VanguardDismantler') {
+            body = buildDismantlerBody(energy);
+        } else if (roleName === 'claimGuard' || roleName === 'unionGuard' || roleName === 'Vanguard') {
+            body = buildCombatGuardBody(energy);
+        }
+    } else if (branchName === 'labor') {
+        const isStandardLabor =
+            roleName === 'harvester' ||
+            roleName === 'pioneer' ||
+            roleName === 'builder' ||
+            roleName === 'extractor' ||
+            roleName === 'retired' ||
+            (roleName === 'broker' && roomName === capitalRoom) ||
+            (roleName === 'upgrader' && currentRCL === 8 && storageState === 0);
+
+        if (isStandardLabor) {
+            body = buildStandardLaborBody(energy, 1, 16);
+        } else if (roleName === 'upgrader' && currentRCL === 8 && storageState === 1) {
+            body = buildStandardLaborBody(energy, 1, Math.max(1, Math.floor(baseParts / 4)));
+        } else if (roleName === 'upgrader' && currentRCL < 8) {
+            body = buildUpgraderBody(energy, SMADSResult);
+        }
+    } else if (branchName === 'stargate') {
+        if (roleName === 'reserver' || roleName === 'claim') {
+            body = buildClaimerBody(energy);
+        } else if (roleName === 'guard') {
+            body = buildStargateGuardBody(energy);
+        } else if (roleName === 'pioneer') {
+            body = buildStandardLaborBody(energy, 1, Math.max(1, Math.floor(baseParts / 3)));
+        }
+    }
+
+    if (!Array.isArray(body) || body.length === 0 || body.length > MAX_CREEP_PARTS) {
+        return [];
+    }
+
+    if (spawn && spawn.room && getBodyCost(body) > spawn.room.energyAvailable) {
+        if (branchName === 'labor' && (roleName === 'harvester' || roleName === 'pioneer' || roleName === 'builder')) {
+            return buildStandardLaborBody(spawn.room.energyAvailable, 1, 16);
+        }
+    }
+
+    return body;
+}
+
+module.exports = function() {
+    if (typeof StructureSpawn.prototype.createCustomCreep === 'function') {
+        return;
+    }
+
+    StructureSpawn.prototype.createCustomCreep = function(rcl, energy, branchName, roleName, roomName, repairState, SMADSResult) {
+        if (!this || this.spawning) {
+            return ERR_BUSY;
+        }
+        if (!roomName || typeof branchName !== 'string' || typeof roleName !== 'string') {
             return ERR_INVALID_ARGS;
         }
 
+        let creepName = NameGenerator.getRandomName();
+        if (branchName === 'stargate') {
+            creepName = `${branchName}${roleName}`;
+        }
+
+        const body = resolveBody(this, rcl, energy, branchName, roleName, roomName, SMADSResult);
+        if (!Array.isArray(body) || body.length === 0 || body.length > MAX_CREEP_PARTS) {
+            return (branchName === 'labor' && roleName === 'feeder')
+                ? ERR_NOT_ENOUGH_ENERGY
+                : ERR_INVALID_ARGS;
+        }
+
+        const startToken = branchName === 'military' ? 1 : 0;
         const epoch = (Memory.rooms && Memory.rooms[roomName] && Memory.rooms[roomName].Epoch) || 0;
-        const uniqueName = `${creepName}${Game.time % 3000}${epoch}`;
+        const uniqueName = generateUniqueCreepName(creepName, roomName);
 
         return this.spawnCreep(body, uniqueName, {
             memory: {
@@ -294,6 +390,7 @@ module.exports = function() {
                 birthTime: Game.time,
                 homeRoom: roomName,
                 workingRoom: roomName,
+                epoch,
                 light: 'red'
             }
         });

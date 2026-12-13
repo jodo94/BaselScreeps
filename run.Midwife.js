@@ -3,12 +3,12 @@
  * Description: Main spawning logic controller.
  *
  * Usage:
- * var mod = require('run.Midwife');
- * mod.run(room, roomName, spawn, spawnsInRoom, energy, discretionaryEnergy, currentRCL, bucket);
+ *   var mod = require('run.Midwife');
+ *   mod.run(room, roomName, spawn, spawnsInRoom, energy, discretionaryEnergy, currentRCL, bucket);
  */
 
 // ====================================================================
-// IMPORTS
+// IMPORTS & CONSTANTS
 // ====================================================================
 require('prototype.spawn')();
 const Epoch = require('tick.Epoch');
@@ -31,10 +31,22 @@ const ROUND_ROBIN_CLAIM_ROOMS = true;
 const ACTIVE_SOURCE_ENERGY_THRESHOLD = 750;
 const HIGH_DEFENSE_MODE_THRESHOLD = 5;
 const MAX_SPAWN_BODY_UNITS = 16;
+const LOW_BUCKET_THRESHOLD = 2000;
+const DIAGNOSTIC_INTERVAL_TICKS = 300;
+const EPOCH_LENGTH_TICKS = 3600;
+const HARVESTER_SPAWN_GRACE_TICKS = 2;
 
 // ====================================================================
 // HELPER FUNCTIONS
 // ====================================================================
+
+function isFiniteNumber(value) {
+    return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isCreepSpawnAccepted(result) {
+    return result === OK || (typeof result === 'string' && result.length > 0);
+}
 
 /**
  * Checks whether any spawn in the room is currently spawning a specific role.
@@ -45,7 +57,7 @@ const MAX_SPAWN_BODY_UNITS = 16;
 function isRoleSpawning(spawnsInRoom, role) {
     for (let i = 0; i < spawnsInRoom.length; i++) {
         const spawn = spawnsInRoom[i];
-        if (spawn.spawning) {
+        if (spawn && spawn.spawning) {
             const creep = Game.creeps[spawn.spawning.name];
             if (creep && creep.memory && creep.memory.role === role) {
                 return true;
@@ -61,6 +73,7 @@ function isRoleSpawning(spawnsInRoom, role) {
 function advanceClaimRoomAfterPioneerSpawn() {
     if (!Array.isArray(Memory.claimRoom) || Memory.claimRoom.length === 0) {
         Memory.claimRoomName = null;
+        Memory.needPioneer = 0;
         return;
     }
 
@@ -93,6 +106,7 @@ function advanceClaimRoomAfterPioneerSpawn() {
  * @param {StructureSpawn[]} spawnsInRoom
  */
 function getCreepCensus(roomName, spawnsInRoom) {
+    const roomMemory = Memory.rooms[roomName];
     let sizeOfLaborForce = 0;
     let youngestLaborTtl = 0;
 
@@ -109,7 +123,7 @@ function getCreepCensus(roomName, spawnsInRoom) {
 
     for (const name in Game.creeps) {
         const creep = Game.creeps[name];
-        const mem = creep.memory;
+        const mem = creep && creep.memory;
         if (!mem) {
             continue;
         }
@@ -125,9 +139,11 @@ function getCreepCensus(roomName, spawnsInRoom) {
 
         if (mem.homeRoom === roomName) {
             const role = mem.role;
-            roleCounts[role] = (roleCounts[role] || 0) + 1;
+            if (role) {
+                roleCounts[role] = (roleCounts[role] || 0) + 1;
+            }
 
-            if (role === 'harvester' && creep.ticksToLive > youngestLaborTtl) {
+            if (role === 'harvester' && isFiniteNumber(creep.ticksToLive) && creep.ticksToLive > youngestLaborTtl) {
                 youngestLaborTtl = creep.ticksToLive;
             }
         }
@@ -143,13 +159,19 @@ function getCreepCensus(roomName, spawnsInRoom) {
         claimGuard: isRoleSpawning(spawnsInRoom, 'claimGuard')
     };
 
-    if (spawning.harvester) {
+    const hasRecentHarvesterSpawn =
+        roomMemory &&
+        isFiniteNumber(roomMemory.pendingHarvesterTick) &&
+        Game.time - roomMemory.pendingHarvesterTick <= HARVESTER_SPAWN_GRACE_TICKS;
+
+    if (spawning.harvester || hasRecentHarvesterSpawn) {
         youngestLaborTtl = 1500;
     }
 
     return {
         sizeOfLaborForce,
         youngestLaborTtl,
+        hasRecentHarvesterSpawn,
         counts: roleCounts,
         spawning
     };
@@ -175,7 +197,7 @@ function getRoomState(room, roomName, currentRCL) {
         const s = structures[i];
         if (s.structureType === STRUCTURE_CONTAINER) {
             containers.push(s);
-            if (s.store.getFreeCapacity(RESOURCE_ENERGY) === 0) {
+            if (s.store && s.store.getFreeCapacity(RESOURCE_ENERGY) === 0) {
                 fullContainers.push(s);
             }
         } else if (s.structureType === STRUCTURE_LINK) {
@@ -183,6 +205,7 @@ function getRoomState(room, roomName, currentRCL) {
             if (
                 room.controller &&
                 s.pos.inRangeTo(room.controller, 4) &&
+                s.store &&
                 s.store.getUsedCapacity(RESOURCE_ENERGY) >= 1
             ) {
                 rclLink.push(s);
@@ -206,11 +229,11 @@ function getRoomState(room, roomName, currentRCL) {
     const hasExtractableMinerals = Boolean(mineralTarget && mineralTarget.mineralAmount > 0);
 
     const masterLink = roomMemory.masterLinkId ? Game.getObjectById(roomMemory.masterLinkId) : null;
-    const masterLinkFull = masterLink
+    const masterLinkFull = masterLink && masterLink.store
         ? masterLink.store.getUsedCapacity(RESOURCE_ENERGY) > 0
         : false;
 
-    if (!roomMemory.ticksToTravelToTargetRoom) {
+    if (!isFiniteNumber(roomMemory.ticksToTravelToTargetRoom)) {
         roomMemory.ticksToTravelToTargetRoom = 500;
     }
 
@@ -219,11 +242,11 @@ function getRoomState(room, roomName, currentRCL) {
         defenseMode: roomMemory.defenseMode || 0,
         epoch: roomMemory.Epoch || 0,
         hasLinks: roomMemory.hasLinks || 0,
-        towerState: towerEnergyManagement.get(roomName),
-        storageState: storageEnergyManagement.get(roomName),
-        spawnState: spawnEnergyManagement.get(roomName),
-        repairState: repairManagement.get(roomName),
-        siteState: constructionManagement.get(roomName),
+        towerState: towerEnergyManagement.get(roomName) || 0,
+        storageState: storageEnergyManagement.get(roomName) || 0,
+        spawnState: spawnEnergyManagement.get(roomName) || 0,
+        repairState: repairManagement.get(roomName) || 0,
+        siteState: constructionManagement.get(roomName) || 0,
         containers,
         fullContainers,
         links,
@@ -234,7 +257,7 @@ function getRoomState(room, roomName, currentRCL) {
         hasExtractorStructure,
         hasExtractableMinerals,
         masterLinkFull,
-        isDefenseMaxed: SMAWTH.isMaxed(roomName),
+        isDefenseMaxed: Boolean(SMAWTH.isMaxed(roomName)),
         ticksToTravel: roomMemory.ticksToTravelToTargetRoom
     };
 }
@@ -252,13 +275,15 @@ function calculateRetirementAge(
     numberOfUpgraders,
     isSpawningUpgraders
 ) {
-    const workloadExponent = repairState + siteState + siteState + (Memory.needPioneer || 0);
+    const workloadExponent = Math.max(0, repairState + 2 * siteState + (Memory.needPioneer || 0));
     let retirementAge = Math.floor((matingAge - numBodyParts * 9) / (1.33 ** workloadExponent));
 
+    if (!Number.isFinite(retirementAge)) {
+        retirementAge = 150;
+    }
     if (retirementAge > 500) {
         retirementAge = 500;
     }
-
     if (
         retirementAge < 250 &&
         matingAge > 250 &&
@@ -268,11 +293,9 @@ function calculateRetirementAge(
     ) {
         retirementAge = 250;
     }
-
     if (matingAge < retirementAge && retirementAge < 250) {
         retirementAge = matingAge;
     }
-
     if (retirementAge < 150) {
         retirementAge = 150;
     }
@@ -296,28 +319,32 @@ function calculateRetirementAge(
  * Computes labor force limits, spawning age thresholds, and composite economic flags.
  */
 function calculateEconomicMetrics(room, roomName, energy, state, census) {
-    const resolution = resolutionManagement.get();
-    const smawthLimit = resolution.smawthDeltaLimit;
-    const downgradeFactor = resolution.downgradeFactor;
+    const resolution = resolutionManagement.get() || {};
+    const smawthLimit = isFiniteNumber(resolution.smawthDeltaLimit) ? resolution.smawthDeltaLimit : 0;
+    const downgradeFactor = isFiniteNumber(resolution.downgradeFactor) ? resolution.downgradeFactor : 1000;
 
-    const SMADSResult = SMADS.get(roomName);
-    const NaturalSMADS = SMADS.getNaturalSMADS(roomName);
-    const SMAWTHResult = SMAWTH.latest(roomName);
-    const SMAWTHDeltaEra = SMAWTH.DeltaEra(roomName);
+    const SMADSResult = SMADS.get(roomName) || 0;
+    const NaturalSMADS = SMADS.getNaturalSMADS(roomName) || 0;
+    const SMAWTHResult = SMAWTH.latest(roomName) || 0;
+    const SMAWTHDeltaEra = SMAWTH.DeltaEra(roomName) || 0;
 
-    const numBodyParts = Math.min(MAX_SPAWN_BODY_UNITS, Math.max(1, Math.floor(energy / 200)));
+    const safeEnergy = Math.max(0, energy || 0);
+    const numBodyParts = Math.min(MAX_SPAWN_BODY_UNITS, Math.max(1, Math.floor(safeEnergy / 200)));
 
-    let maxLFS = ((1 - (2 * SMADSResult) / (25 + 2 * SMADSResult)) ** -1) * (11 / numBodyParts);
-    if (maxLFS > 2) {
+    const denom = 25 + 2 * SMADSResult;
+    let maxLFS = denom !== 0 ? ((1 - (2 * SMADSResult) / denom) ** -1) * (11 / numBodyParts) : 2;
+    if (!Number.isFinite(maxLFS) || maxLFS > 2) {
         maxLFS = 2;
     }
     if (state.rcl < 6) {
         maxLFS++;
     }
 
-    const DSMax = Math.ceil(SMADS.maxVal(roomName));
+    const rawMax = SMADS.maxVal(roomName);
+    const DSMax = isFiniteNumber(rawMax) ? Math.ceil(rawMax) : 0;
+
     let matingAge = Math.floor(1500 - 1500 / maxLFS + numBodyParts * 9) + NaturalSMADS;
-    if (matingAge < 0) {
+    if (!Number.isFinite(matingAge) || matingAge < 0) {
         matingAge = 2;
     }
 
@@ -332,7 +359,7 @@ function calculateEconomicMetrics(room, roomName, energy, state, census) {
         census.spawning.upgrader
     );
 
-    const terminalState = terminalEnergyManagement.get(roomName);
+    const terminalState = terminalEnergyManagement.get(roomName) || 0;
 
     if (state.links.length >= 2 && state.rclLink.length >= 1 && Memory.rooms[roomName].hasLinks !== 1) {
         Memory.rooms[roomName].hasLinks = 1;
@@ -351,7 +378,7 @@ function calculateEconomicMetrics(room, roomName, energy, state, census) {
         Memory.rooms[roomName].retirementAge = intendedRetirementAge;
     }
 
-    if (Memory.globalNumberOfPioneers === undefined) {
+    if (!isFiniteNumber(Memory.globalNumberOfPioneers)) {
         Memory.globalNumberOfPioneers = 0;
     }
 
@@ -375,10 +402,12 @@ function calculateEconomicMetrics(room, roomName, energy, state, census) {
         state.storageState === 1 ||
         state.rcl < 8 ||
         state.defenseMode > HIGH_DEFENSE_MODE_THRESHOLD;
+
+    const smadsRatio = NaturalSMADS !== 0 ? SMADSResult / NaturalSMADS : 0;
     const requiresLinkProcessing =
         state.masterLinkFull &&
         ((matingAge > 144 && state.siteState < 1) ||
-            SMADSResult / NaturalSMADS > 0.33 ||
+            (Number.isFinite(smadsRatio) && smadsRatio > 0.33) ||
             NaturalSMADS > 11);
 
     return {
@@ -407,9 +436,9 @@ function calculateEconomicMetrics(room, roomName, energy, state, census) {
  */
 function handleMotherRoomSpawning(activeSpawn, spawnsInRoom, roomName, rcl, energy, discretionaryEnergy, census) {
     if (Memory.needPioneer === 1) {
-        if (Memory.globalNumberOfPioneers < 2 && !isRoleSpawning(spawnsInRoom, 'pioneer')) {
+        if ((Memory.globalNumberOfPioneers || 0) < 2 && !isRoleSpawning(spawnsInRoom, 'pioneer')) {
             const status = activeSpawn.createCustomCreep(rcl, energy, 'labor', 'pioneer', roomName);
-            if (status === OK) {
+            if (isCreepSpawnAccepted(status)) {
                 advanceClaimRoomAfterPioneerSpawn();
             }
         }
@@ -423,7 +452,8 @@ function handleMotherRoomSpawning(activeSpawn, spawnsInRoom, roomName, rcl, ener
 }
 
 function handleOffensiveSpawning(activeSpawn, roomName, rcl, discretionaryEnergy) {
-    if (Memory.globalNumberOfVanguards < 8) {
+    const vanguardCount = Memory.globalNumberOfVanguards || 0;
+    if (vanguardCount < 8) {
         const branch = Math.random() > 0.5 ? 'military' : 'decoy';
         activeSpawn.createCustomCreep(rcl, discretionaryEnergy, branch, 'Vanguard', roomName);
     }
@@ -443,8 +473,19 @@ function executeSpawningPriority(
     census,
     metrics
 ) {
-    const { rcl, defenseMode, hasLinks, storageState, spawnState, repairState, siteState, isDefenseMaxed } = state;
-    const { counts, spawning, sizeOfLaborForce, youngestLaborTtl } = census;
+    const roomMemory = Memory.rooms[roomName];
+    const {
+        rcl,
+        defenseMode,
+        hasLinks,
+        storageState,
+        spawnState,
+        repairState,
+        siteState,
+        towerState,
+        isDefenseMaxed
+    } = state;
+    const { counts, spawning, hasRecentHarvesterSpawn, sizeOfLaborForce, youngestLaborTtl } = census;
     const {
         SMADSResult,
         SMAWTHDeltaEra,
@@ -458,25 +499,31 @@ function executeSpawningPriority(
         smawthLimit
     } = metrics;
 
+    const isBootstrapNeeded = rcl <= 2 && sizeOfLaborForce === 0 && counts.harvester === 0;
     const shouldSpawnHarvester =
-        rcl > 2 &&
-        youngestLaborTtl <= matingAge &&
-        (rcl < 8 ||
-            terminalState !== 1 ||
-            storageState === 1 ||
-            (isFeederRequired && !isHarvestingExhaustingCPU.get(roomName)));
+        !spawning.harvester &&
+        !hasRecentHarvesterSpawn &&
+        (isBootstrapNeeded ||
+            (rcl > 2 &&
+                youngestLaborTtl <= matingAge));/* && UNTIL WE CORRECT FEEDER TO PUT into links, and extract when there is not a harvester, then will the below commented code be cpu-optimal
+                (rcl < 8 ||
+                    towerState === 1 ||
+                    terminalState !== 1 ||
+                    storageState === 1 ||
+                    (isFeederRequired && !isHarvestingExhaustingCPU.get(roomName)))));*/
 
     const shouldSpawnFeeder = isFeederRequired && (areContainersSaturated || isEconomyCritical);
     const shouldSpawnExtractor = shouldSpawnExtractorCreep && !spawning.extractor;
     const shouldSpawnBuilder = siteState > 0 && counts.builder < 1 && !spawning.builder;
 
+    const linearScale = isFiniteNumber(Memory.linearResolutionScale) ? Memory.linearResolutionScale : 1;
     const shouldSpawnRcl8Upgrader =
         counts.upgrader < 1 &&
         !spawning.upgrader &&
         (rcl === 8 || hasLinks === 1) &&
         ((storageState === 0 &&
             terminalState === 1 &&
-            (isDefenseMaxed || (SMAWTHDeltaEra >= 0.75 * smawthLimit && Memory.linearResolutionScale <= 1))) ||
+            (isDefenseMaxed || (SMAWTHDeltaEra >= 0.75 * smawthLimit && linearScale <= 1))) ||
             (room.controller && room.controller.ticksToDowngrade < downgradeFactor * rcl));
 
     const shouldSpawnStandardUpgrader =
@@ -491,7 +538,10 @@ function executeSpawningPriority(
 
     if (shouldSpawnHarvester) {
         const allocatedEnergy = sizeOfLaborForce < 1 ? discretionaryEnergy : energy;
-        activeSpawn.createCustomCreep(rcl, allocatedEnergy, 'labor', 'harvester', roomName);
+        const status = activeSpawn.createCustomCreep(rcl, allocatedEnergy, 'labor', 'harvester', roomName);
+        if (isCreepSpawnAccepted(status)) {
+            roomMemory.pendingHarvesterTick = Game.time;
+        }
     } else if (shouldSpawnFeeder) {
         activeSpawn.createCustomCreep(rcl, energy, 'labor', 'feeder', roomName, repairState, SMADSResult);
     } else if (shouldSpawnExtractor) {
@@ -510,29 +560,48 @@ function executeSpawningPriority(
 }
 
 /**
- * Outputs periodic and debug-mode telemetry to the console.
+ * Outputs periodic and debug-mode telemetry to the console when CPU bucket allows.
  */
-function logDiagnostics(room, roomName, energy, state, census, metrics) {
+function logDiagnostics(room, roomName, energy, state, census, metrics, bucket) {
     const debugMode = Memory.debug;
-    if (!debugMode && Game.time % 300 !== 0) {
+    const isPeriodicTick = Game.time % DIAGNOSTIC_INTERVAL_TICKS === 0;
+
+    if (!debugMode && !isPeriodicTick) {
+        return;
+    }
+    if (isFiniteNumber(bucket) && bucket < LOW_BUCKET_THRESHOLD && !debugMode) {
         return;
     }
 
-    const { rcl, defenseMode, epoch, containers, fullContainers, storageState, spawnState, siteState } = state;
+    const {
+        rcl,
+        defenseMode,
+        epoch,
+        containers,
+        fullContainers,
+        storageState,
+        spawnState,
+        siteState,
+        towerState
+    } = state;
     const { counts, spawning, sizeOfLaborForce, youngestLaborTtl } = census;
     const { SMADSResult, NaturalSMADS, SMAWTHDeltaEra, numBodyParts, maxLFS, matingAge, terminalState } = metrics;
 
-    if (Game.time % 300 === 0 || debugMode === 1 || debugMode === -1) {
-        const timeTilNextEpoch = 3600 - (Game.time % 3600);
-        const SMAWTHcount = SMAWTH.count(roomName);
+    if (isPeriodicTick || debugMode === 1 || debugMode === -1) {
+        const timeTilNextEpoch = EPOCH_LENGTH_TICKS - (Game.time % EPOCH_LENGTH_TICKS);
+        const SMAWTHcount = SMAWTH.count(roomName) || 0;
         const feederCondition =
             ((containers.length > 1 && fullContainers.length === containers.length) ||
                 (defenseMode >= 1 && storageState < 1)) &&
             counts.feeder < Math.ceil(SMADSResult / 20) &&
             !spawning.feeder;
 
+        const idHash = parseInt(room.name, 29);
+        const safeHash = Number.isFinite(idHash) ? idHash % 290040000 : 0;
+        const smadsRatioDisplay = NaturalSMADS !== 0 ? (SMADSResult / NaturalSMADS).toFixed(1) : 'N/A';
+
         console.log('------------------------------------------------------');
-        console.log(`Room: ${room.name} | ID Hash: ${parseInt(room.name, 29) % 290040000}`);
+        console.log(`Room: ${room.name} | ID Hash: ${safeHash}`);
         console.log(
             `Feeder Condition Met: ${feederCondition} | numOfFeeders: ${counts.feeder} | SizeOfFeeders: ${Math.ceil(SMADSResult / 20)}`
         );
@@ -541,21 +610,22 @@ function logDiagnostics(room, roomName, energy, state, census, metrics) {
         );
         console.log('--- Labor Metrics ---');
         console.log(
-            `LFS: ${sizeOfLaborForce} | Max LFS: ${maxLFS.toFixed(2)} (Ceil: ${Math.ceil(maxLFS)}) | Youngest Labor TTL: ${youngestLaborTtl} | Mating Age: ${matingAge} | RetirementAge: ${Memory.rooms[roomName].retirementAge} | SMADSResult: ${SMADSResult.toFixed(1)} | NaturalSMADS:  ${NaturalSMADS.toFixed(1)}`
+            `LFS: ${sizeOfLaborForce} | Max LFS: ${maxLFS.toFixed(2)} (Ceil: ${Math.ceil(maxLFS)}) | Youngest Labor TTL: ${youngestLaborTtl} | Mating Age: ${matingAge} | RetirementAge: ${Memory.rooms[roomName].retirementAge} | SMADSResult: ${SMADSResult.toFixed(1)} | NaturalSMADS: ${NaturalSMADS.toFixed(1)} | Ratio: ${smadsRatioDisplay}`
         );
         console.log(
-            `--- Economic Metrics --- = WTH Era Change (millions): ${(SMAWTHDeltaEra / 1000000).toFixed(1)} | Num. of Walls/Ramparts: ${SMAWTHcount.toFixed(1)} | Per Wall Era Change (thousands): ${SMAWTH.DeltaEraPerWall(roomName).toFixed(1)} | Decay rate per DeltaEra: ${57600 * Math.ceil(decayAnalyzer.get(roomName))} | Charlie-Score: ${CharlieScore.get(roomName, SMAWTHDeltaEra, SMADSResult)}`
+            `--- Economic Metrics --- = WTH Era Change (millions): ${(SMAWTHDeltaEra / 1000000).toFixed(1)} | Num. of Walls/Ramparts: ${SMAWTHcount.toFixed(1)} | Per Wall Era Change (thousands): ${(SMAWTH.DeltaEraPerWall(roomName) || 0).toFixed(1)} | Decay rate per DeltaEra: ${57600 * Math.ceil(decayAnalyzer.get(roomName) || 0)} | Charlie-Score: ${CharlieScore.get(roomName, SMAWTHDeltaEra, SMADSResult)}`
         );
         console.log(
-            `--- State Flags -------- = BodyParts: ${numBodyParts} | SpawnState: ${spawnState} | StorageState: ${storageState} | RepairState: ${repairManagement.get(roomName)} | DefenseMode: ${defenseMode} | SiteState ${siteState}`
+            `--- State Flags -------- = BodyParts: ${numBodyParts} | SpawnState: ${spawnState} | StorageState: ${storageState} | RepairState: ${repairManagement.get(roomName) || 0} | DefenseMode: ${defenseMode} | SiteState ${siteState}`
         );
     }
 
     if (debugMode === 'smads' || debugMode === 'SMADS') {
+        const ratio = NaturalSMADS !== 0 ? (SMADSResult / NaturalSMADS).toFixed(1) : 'N/A';
         console.log('__________________________________________');
         console.log(` Room: ${room.name}`);
         console.log(
-            ` SMADSResult: ${SMADSResult.toFixed(1)} | Natural SMADS: ${NaturalSMADS.toFixed(1)} | Difference:  ${(SMADSResult - NaturalSMADS).toFixed(1)} | RATIO:  ${(SMADSResult / NaturalSMADS).toFixed(1)}`
+            ` SMADSResult: ${SMADSResult.toFixed(1)} | Natural SMADS: ${NaturalSMADS.toFixed(1)} | Difference: ${(SMADSResult - NaturalSMADS).toFixed(1)} | RATIO: ${ratio}`
         );
     } else if (debugMode === 'terminal' || debugMode === 'Terminal') {
         console.log('__________________________________________');
@@ -564,15 +634,15 @@ function logDiagnostics(room, roomName, energy, state, census, metrics) {
     } else if (debugMode === 'tower') {
         console.log('__________________________________________');
         console.log(` Room: ${room.name}`);
-        console.log(` towerState: ${towerEnergyManagement.get(roomName).toFixed(0)}`);
+        console.log(` towerState: ${Number(towerState).toFixed(0)}`);
     } else if (debugMode === 'nuker') {
         const nukerManagement = require('tick.NukerManagement');
         const nukerEnergyManagement = require('tick.NukerEnergyManagement');
         console.log('__________________________________________');
         console.log(` Room: ${room.name}`);
-        console.log(` Nuker need Ghodium? ${nukerManagement.get(roomName).toFixed(0)}`);
-        console.log(` Nuker need Energy? ${nukerEnergyManagement.get(roomName).toFixed(0)}`);
-    } else if (debugMode === 'trade' && typeof traderLedger !== 'undefined') {
+        console.log(` Nuker need Ghodium? ${Number(nukerManagement.get(roomName) || 0).toFixed(0)}`);
+        console.log(` Nuker need Energy? ${Number(nukerEnergyManagement.get(roomName) || 0).toFixed(0)}`);
+    } else if (debugMode === 'trade' && typeof traderLedger !== 'undefined' && typeof traderLedger.report === 'function') {
         traderLedger.report();
     }
 }
@@ -593,13 +663,17 @@ module.exports = {
             SMAWTH.update(roomName);
         }
 
-        if (!Array.isArray(spawnsInRoom) || spawnsInRoom.length === 0 || spawnsInRoom.every(spawn => spawn.spawning)) {
+        if (!Array.isArray(spawnsInRoom) || spawnsInRoom.length === 0 || spawnsInRoom.every(spawn => spawn && spawn.spawning)) {
             return;
         }
 
         spawnEnergyManagement.tick(roomName);
 
-        const activeSpawn = spawnsInRoom.find(s => !s.spawning) || spawnsInRoom[0];
+        const activeSpawn = spawnsInRoom.find(s => s && !s.spawning) || spawnsInRoom[0];
+        if (!activeSpawn) {
+            return;
+        }
+
         const state = getRoomState(room, roomName, currentRCL);
         const census = getCreepCensus(roomName, spawnsInRoom);
         const metrics = calculateEconomicMetrics(room, roomName, energy, state, census);
@@ -616,6 +690,6 @@ module.exports = {
             metrics
         );
 
-        logDiagnostics(room, roomName, energy, state, census, metrics);
+        logDiagnostics(room, roomName, energy, state, census, metrics, bucket);
     }
 };

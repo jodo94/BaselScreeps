@@ -115,7 +115,7 @@ module.exports = {
         if (!creep || creep.spawning || !creep.memory || !creep.room) {
             return;
         }
-
+        Memory.globalNumberOfPioneers ++;
         const mem = creep.memory;
         if (mem.immigrated === undefined) {
             mem.immigrated = 0;

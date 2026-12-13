@@ -31,8 +31,8 @@ const MAX_DOWNGRADE_FACTOR = 25000;
 const DOWNGRADE_SCALE_NUMERATOR = 640000;
 
 // Cooldowns & thresholds for automatic linear scale adjustments
-const ERROR_COOLDOWN_TICKS = 1000;    // Minimum ticks between +1 penalty increments
-const RECOVERY_COOLDOWN_TICKS = 1000; // Minimum ticks between -1 recovery step-downs
+const ERROR_COOLDOWN_TICKS = 3000;    // Minimum ticks between +1 penalty increments
+const RECOVERY_COOLDOWN_TICKS = 3000; // Minimum ticks between -1 recovery step-downs
 const HEALTHY_BUCKET_THRESHOLD = 8000;
 
 function formatSigned(num) {
