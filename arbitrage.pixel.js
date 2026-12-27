@@ -35,12 +35,12 @@ module.exports = {
         if (!historicalAvg || historicalAvg <= 0) return;
 
         let maxAcceptableBuyPrice = historicalAvg * 0.1;// 90% discount
-        let minAcceptableSellPrice = historicalAvg * 1; // 0% premium
+        let minAcceptableSellPrice = historicalAvg * 1.1; // 0% premium
         let Era = Memory.Era
         const pixelCount = (Game.resources && Game.resources[PIXEL]) || (Game.market && Game.market.credits ? 0 : 0); // fallback safety
         let currentPixels = Game.resources && Game.resources[PIXEL] ? Game.resources[PIXEL] : 0;
 
-        if (Era % 444 == 0 || !Memory.TreasurySolvent  ) {
+        if (Era % 222 == 0 || !Memory.TreasurySolvent  ) {
             minAcceptableSellPrice = Math.min(historicalAvg * 0.66);
         }
         

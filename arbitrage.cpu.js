@@ -18,7 +18,7 @@ module.exports = {
                 let minAcceptableSellPrice = historicalAvg * 1.5; 
                 
                 if (!treasuryOnTarget || Game.resources[CPU_UNLOCK] > 200) {
-                    minAcceptableSellPrice = historicalAvg * 1;}
+                    minAcceptableSellPrice = historicalAvg * 1.1;}
                 // ==========================================
                 // --- IMMEDIATE BUYING LOGIC ---
                 // ==========================================
@@ -56,11 +56,11 @@ module.exports = {
                         type: ORDER_BUY,
                         resourceType: CPU_UNLOCK,
                         price: maxAcceptableBuyPrice,
-                        totalAmount: 2
+                        totalAmount: 1
                     });
 
                     if (buyOrderResult === OK) {
-                        console.log(`Market order posted: Buy 2 CPU_UNLOCK at ${maxAcceptableBuyPrice.toFixed(2)}.`);
+                        console.log(`Market order posted: Buy 1 CPU_UNLOCK at ${maxAcceptableBuyPrice.toFixed(2)}.`);
                     } else {
                         console.log(`Order creation failure: CPU_UNLOCK buy order error code ${buyOrderResult}.`);
                     }

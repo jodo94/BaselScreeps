@@ -16,9 +16,9 @@ const quickYearlyInflation = require('Treasury.quickYearlyInflation');
 
 // Default minimum ratio of Fiat Currency (Credits) to Total Nominal Wealth:
 // 50% on all shards, except when a shard is at war, then it's 5%
-const BASE_SOLVENCY_TARGET = 0.05;
+const BASE_SOLVENCY_TARGET = 0.01;
 const DEFAULT_SOLVENCY_TARGET = (Memory.atWar == 1)
-    ? (BASE_SOLVENCY_TARGET / 10)
+    ? (BASE_SOLVENCY_TARGET /10)
     : BASE_SOLVENCY_TARGET;
 
 module.exports = {

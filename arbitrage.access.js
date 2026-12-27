@@ -19,7 +19,7 @@ module.exports = {
                 let minAcceptableSellPrice = historicalAvg * 1.5; 
                 
                 if (!treasuryOnTarget || Game.resources[ACCESS_KEY] > 200) {
-                    minAcceptableSellPrice = historicalAvg * 1;
+                    minAcceptableSellPrice = historicalAvg * 1.1;
                 }
          
                 // ==========================================

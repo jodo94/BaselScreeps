@@ -1,7 +1,3 @@
-// ==========================================
-// logic.room.js
-// MODULE IMPORTS
-// ==========================================
 const Midwife = require('run.Midwife');
 const tower = require('structure.tower');
 const ticker = require('ticker');
@@ -12,50 +8,34 @@ const resolutionManagement = require('tick.resolutionManagement');
 const repairManagement = require('tick.repairManagement');
 
 const CLAIM_ROOM_MIN_RCL = 6;
-const SAFE_MODE_DANGEROUS_PARTS_THRESHOLD = 5;
+const PIONEER_ENERGY_CAPACITY_THRESHOLD = 1800;
 const BREACHED_DEFENSE_HITS_THRESHOLD = 10000;
 
 require('prototype.spawn')();
 
-// ==========================================
-// GLOBAL CACHE HELPERS
-// ==========================================
 function ensureClaimQueue() {
-    if (!Array.isArray(Memory.claimRoom)) {
-        Memory.claimRoom = [];
-    }
+    if (!Array.isArray(Memory.claimRoom)) Memory.claimRoom = [];
     return Memory.claimRoom;
 }
 
-function syncClaimQueue(roomName, currentRCL, hasSpawn, isOwned) {
+function syncClaimQueue(roomName, currentRCL, hasSpawn) {
     const queue = ensureClaimQueue();
-
-    if (isOwned && hasSpawn && currentRCL >= CLAIM_ROOM_MIN_RCL) {
+    if (hasSpawn && currentRCL >= CLAIM_ROOM_MIN_RCL) {
         Memory.claimRoom = queue.filter((r) => r !== roomName);
     }
-
     Memory.claimRoomName = Memory.claimRoom[0] || null;
-
-    if (Memory.claimRoom.length === 0) {
-        Memory.needPioneer = 0;
-    }
+    if (Memory.claimRoom.length === 0) Memory.needPioneer = 0;
 }
 
 function enqueueClaimRoom(roomName) {
-    if (!roomName) {
-        return;
-    }
+    if (!roomName) return;
     const queue = ensureClaimQueue();
-    if (!queue.includes(roomName)) {
-        queue.push(roomName);
-    }
+    if (!queue.includes(roomName)) queue.push(roomName);
     Memory.claimRoomName = Memory.claimRoom[0] || null;
 }
 
 function getRoomCache(roomName, gameTime) {
-    if (!global.roomCache) {
-        global.roomCache = {};
-    }
+    if (!global.roomCache) global.roomCache = {};
     if (global.roomCache._lastSweepTick !== gameTime) {
         for (const cachedRoom in global.roomCache) {
             if (cachedRoom !== '_lastSweepTick' && !Game.rooms[cachedRoom]) {
@@ -64,30 +44,34 @@ function getRoomCache(roomName, gameTime) {
         }
         global.roomCache._lastSweepTick = gameTime;
     }
-    if (!global.roomCache[roomName] || global.roomCache[roomName].tick !== gameTime) {
-        global.roomCache[roomName] = { tick: gameTime };
+    let entry = global.roomCache[roomName];
+    if (!entry || entry.tick !== gameTime) {
+        entry = global.roomCache[roomName] = { tick: gameTime };
     }
-    return global.roomCache[roomName];
+    return entry;
 }
 
-function getHostiles(room, gameTime) {
-    const cache = getRoomCache(room.name, gameTime);
-    if (!cache.hostiles) {
-        cache.hostiles = room.find(FIND_HOSTILE_CREEPS);
-    }
-    return cache.hostiles;
+function getCachedFind(cache, key, room, findConstant) {
+    if (!cache[key]) cache[key] = room.find(findConstant);
+    return cache[key];
 }
 
-function getSpawns(room, gameTime) {
-    const cache = getRoomCache(room.name, gameTime);
-    if (!cache.spawns) {
-        cache.spawns = room.find(FIND_MY_SPAWNS);
+function getSpawnAndExtensionEnergyCapacity(room, cache) {
+    if (typeof cache.spawnExtensionCapacity === 'number') return cache.spawnExtensionCapacity;
+    const structures = getCachedFind(cache, 'myStructures', room, FIND_MY_STRUCTURES);
+    let capacity = 0;
+    for (let i = 0; i < structures.length; i++) {
+        const s = structures[i];
+        if (s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_EXTENSION) {
+            capacity += s.store.getCapacity(RESOURCE_ENERGY);
+        }
     }
-    return cache.spawns;
+    cache.spawnExtensionCapacity = capacity;
+    return capacity;
 }
 
-function hasBreachedDefense(room) {
-    const structures = room.find(FIND_STRUCTURES);
+function hasBreachedDefense(room, cache) {
+    const structures = getCachedFind(cache, 'structures', room, FIND_STRUCTURES);
     for (let i = 0; i < structures.length; i++) {
         const s = structures[i];
         if (
@@ -105,57 +89,57 @@ module.exports = {
         const shardName = Game.shard.name;
         const isShardX = shardName === 'shardX';
 
-        if (!Memory.rooms) {
-            Memory.rooms = {};
-        }
+        if (!Memory.rooms) Memory.rooms = {};
         ensureClaimQueue();
-        if (Memory.needClaim === undefined) {
-            Memory.needClaim = 0;
-        }
+        if (Memory.needClaim === undefined) Memory.needClaim = 0;
 
         const executionProbability = resolutionManagement.getScaleProbability();
         const dynamicBucketThreshold = 500 + (gameTime % 1500);
         const hasSufficientBucket = bucket > dynamicBucketThreshold;
         const isBucketFull = bucket === 10000;
-        const frequentUpdateLimiter = Math.max(1, Math.ceil(resolutionManagement.getMidwifeLimiter()));
-        const importantTickInterval = Math.max(1, Math.ceil(frequentUpdateLimiter / 8));
+        const midwifeLimiter = Math.max(1, Math.ceil(resolutionManagement.getMidwifeLimiter()));
+        const importantTickInterval = Math.max(1, Math.ceil(midwifeLimiter / 5));
+
+        const isMidwifeNormalTick = gameTime % midwifeLimiter === 0;
+        const isMidwifeImportantTick = gameTime % importantTickInterval === 0;
+
+        const needPioneer = Memory.needPioneer === 1;
+        const needClaim = Memory.needClaim === 1;
+        const atWar = Memory.atWar === 1;
+        const motherRoom = Memory.motherRoom;
+        const fatherRoom = Memory.fatherRoom;
+
+        let ownedCount = 0;
 
         for (const roomName in Game.rooms) {
             const room = Game.rooms[roomName];
             const controller = room.controller;
+            if (!controller || !controller.my) continue;
 
-            if (!controller || !controller.my) {
-                continue;
-            }
-
+            ownedCount++;
             const currentRCL = controller.level;
-            const hostiles = getHostiles(room, gameTime);
+            const cache = getRoomCache(roomName, gameTime);
+            const hostiles = getCachedFind(cache, 'hostiles', room, FIND_HOSTILE_CREEPS);
             const hasHostiles = hostiles.length > 0;
-            const spawnsInRoom = getSpawns(room, gameTime);
+            const spawnsInRoom = getCachedFind(cache, 'mySpawns', room, FIND_MY_SPAWNS);
             const hasSpawn = spawnsInRoom.length > 0;
 
-            // 1. State & Memory Initialization
             this._initializeRoomMemory(roomName, currentRCL);
-            syncClaimQueue(roomName, currentRCL, hasSpawn, true);
+            syncClaimQueue(roomName, currentRCL, hasSpawn);
 
-            // 2. Automated Defense & Safe Mode Management
             if (hasHostiles) {
                 defenseManager.tick(room, hostiles);
-                this._manageSafeMode(room, roomName, hostiles, currentRCL, shardName);
+                this._manageSafeMode(room, roomName, hostiles, currentRCL, shardName, cache);
+                rampartManagement.manageRamparts(room);
             }
 
-            // 3. Epoch & Room Ticker Logic
             ticker.tocker(roomName, gameTime, hostiles);
 
-            // 4. Defensive Structures
             if (hasSufficientBucket || hasHostiles || repairManagement.get(roomName) > 0) {
                 tower.run(roomName, hostiles, currentRCL);
-                if (!hasHostiles) {
-                    rampartManagement.manageRamparts(room);
-                }
+                if (!hasHostiles) rampartManagement.manageRamparts(room);
             }
 
-            // 5. Terminal Commerce Execution
             if (
                 room.terminal &&
                 (isShardX || isBucketFull || (hasSufficientBucket && Math.random() < executionProbability))
@@ -163,14 +147,13 @@ module.exports = {
                 terminalMarket.tick(room, roomName, currentRCL, bucket);
             }
 
-            // 6. Spawner Logic
-            const roomIsImportant =
-                gameTime % importantTickInterval === 0 &&
-                (((Memory.needPioneer === 1 || Memory.needClaim === 1) && Memory.motherRoom === roomName) ||
-                    (Memory.atWar === 1 && Memory.fatherRoom === roomName));
-
             if (hasSpawn) {
-                if (gameTime % frequentUpdateLimiter === 0 || roomIsImportant) {
+                const roomIsImportant =
+                    isMidwifeImportantTick &&
+                    (((needPioneer || needClaim) && motherRoom === roomName) ||
+                        (atWar && fatherRoom === roomName) ||
+                        currentRCL < 8);
+                if (isMidwifeNormalTick || roomIsImportant) {
                     Midwife.run(
                         room,
                         roomName,
@@ -184,33 +167,22 @@ module.exports = {
                 }
             } else {
                 enqueueClaimRoom(roomName);
-                Memory.needPioneer = 1;
             }
 
-            if (currentRCL < CLAIM_ROOM_MIN_RCL) {
+            const spawnAndExtensionCapacity = getSpawnAndExtensionEnergyCapacity(room, cache);
+            if (!hasSpawn || (currentRCL < CLAIM_ROOM_MIN_RCL && spawnAndExtensionCapacity < PIONEER_ENERGY_CAPACITY_THRESHOLD)) {
                 enqueueClaimRoom(roomName);
                 Memory.needPioneer = 1;
             }
         }
+
+        return ownedCount;
     },
 
-    // =========================================================
-    // PRIVATE METHODS
-    // =========================================================
-
     _initializeRoomMemory: function(roomName, currentRCL) {
-        let roomMem = Memory.rooms[roomName];
-        if (!roomMem) {
-            roomMem = Memory.rooms[roomName] = {};
-        }
-
-        if (roomMem.currentRCL !== currentRCL) {
-            roomMem.currentRCL = currentRCL;
-        }
-
-        if (typeof roomMem.labState !== 'number') {
-            roomMem.labState = 0;
-        }
+        const roomMem = Memory.rooms[roomName] || (Memory.rooms[roomName] = {});
+        if (roomMem.currentRCL !== currentRCL) roomMem.currentRCL = currentRCL;
+        if (typeof roomMem.labState !== 'number') roomMem.labState = 0;
 
         const activeClaimRoom = Memory.claimRoom[0] || Memory.claimRoomName;
         if (roomName === activeClaimRoom && currentRCL >= 1) {
@@ -218,7 +190,7 @@ module.exports = {
         }
     },
 
-    _manageSafeMode: function(room, roomName, hostiles, currentRCL, shardName) {
+    _manageSafeMode: function(room, roomName, hostiles, currentRCL, shardName, cache) {
         const primaryHostile = hostiles[0];
         const username = primaryHostile.owner.username;
 
@@ -232,43 +204,29 @@ module.exports = {
         }
 
         const controller = room.controller;
-        if (
-            !controller ||
-            controller.safeMode ||
-            controller.safeModeCooldown ||
-            controller.safeModeAvailable === 0
-        ) {
+        if (!controller || controller.safeMode || controller.safeModeCooldown || controller.safeModeAvailable === 0) {
             return;
         }
 
         let dangerousPartsCount = 0;
-        hostileLoop:
-        for (let i = 0, len = hostiles.length; i < len; i++) {
+        outer: for (let i = 0; i < hostiles.length; i++) {
             const body = hostiles[i].body;
-            for (let b = 0, bLen = body.length; b < bLen; b++) {
+            for (let b = 0; b < body.length; b++) {
                 const part = body[b];
-                if (part.hits <= 0) {
-                    continue;
-                }
-                const type = part.type;
-                if (type === WORK || type === ATTACK || type === RANGED_ATTACK) {
-                    dangerousPartsCount++;
-                    if (dangerousPartsCount > SAFE_MODE_DANGEROUS_PARTS_THRESHOLD) {
-                        break hostileLoop;
-                    }
+                if (part.hits <= 0) continue;
+                const t = part.type;
+                if (t === WORK || t === ATTACK || t === RANGED_ATTACK) {
+                    if (++dangerousPartsCount > 5) break outer;
                 }
             }
         }
-
-        if (dangerousPartsCount <= SAFE_MODE_DANGEROUS_PARTS_THRESHOLD) {
-            return;
-        }
+        if (dangerousPartsCount <= 5) return;
 
         let shouldActivate = false;
         if (username === 'lp136' && currentRCL < 5) {
             shouldActivate = true;
         } else if (username !== 'Invader' && username !== 'executrix') {
-            shouldActivate = hasBreachedDefense(room);
+            shouldActivate = hasBreachedDefense(room, cache);
         }
 
         if (shouldActivate) {

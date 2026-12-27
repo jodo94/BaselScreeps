@@ -51,13 +51,13 @@ function buildStandardLaborBody(energy, minUnits = 1, maxUnits = 16) {
     return body;
 }
 
-function buildFeederBody(energy, roomName) {
+function buildFeederBody(rcl, energy, roomName) {
     const costWorkUnit = 100;
     const costCarryUnit = 100; // 50 CARRY + 50 MOVE
     const minFeederEnergy = costWorkUnit + costCarryUnit; // 200
 
     if (!Number.isFinite(energy) || energy < minFeederEnergy) {
-        return null;
+        return [];
     }
 
     let currentEnergy = energy;
@@ -72,13 +72,13 @@ function buildFeederBody(energy, roomName) {
         currentEnergy -= costCarryUnit;
     }
 
-    const denominator = (Game.shard && Game.shard.name === 'shard3' && roomName === Memory.fatherRoom) ? 1 : 1.5;
+    const denominator = (Game.shard && Game.shard.name === 'shard3' && (roomName === Memory.fatherRoom || rcl < 8)) ? 1 : 1.5;
     const finalWork = Math.max(1, workCount);
     const finalCarry = Math.max(1, Math.ceil(carryCount / denominator));
     const finalMove = Math.max(1, Math.ceil(moveCount / denominator));
 
     if (finalWork + finalCarry + finalMove > MAX_CREEP_PARTS) {
-        return null;
+        return [];
     }
 
     const body = [];
@@ -227,57 +227,9 @@ function buildDismantlerBody(energy) {
     return body;
 }
 
-function buildUpgraderBody(energy, SMADSResult) {
-    if (!Number.isFinite(energy) || energy < 200) {
-        return [];
-    }
-
-    let currentEnergy = energy;
-    let workCount = 1;
-    let carryCount = 1;
-    let moveCount = 1;
-    currentEnergy -= 200;
-
-    const blockCost = 500;
-    while (currentEnergy >= blockCost && (workCount + carryCount + moveCount + 6) <= MAX_CREEP_PARTS) {
-        workCount += 4;
-        carryCount += 1;
-        moveCount += 1;
-        currentEnergy -= blockCost;
-    }
-
-    while (currentEnergy >= 100 && (workCount + carryCount + moveCount + 1) <= MAX_CREEP_PARTS) {
-        workCount += 1;
-        currentEnergy -= 100;
-    }
-
-    let toggle = true;
-    while (currentEnergy >= 50 && (workCount + carryCount + moveCount + 1) <= MAX_CREEP_PARTS) {
-        if (toggle) {
-            carryCount += 1;
-        } else {
-            moveCount += 1;
-        }
-        toggle = !toggle;
-        currentEnergy -= 50;
-    }
-
-    const denominator = (Number.isFinite(SMADSResult) && SMADSResult > 10) ? 2 : 1;
-    const finalWork = Math.max(1, Math.ceil(workCount / (2 * denominator)));
-    const totalParts = finalWork + carryCount + moveCount;
-    if (totalParts > MAX_CREEP_PARTS) {
-        return [];
-    }
-
-    const body = [];
-    pushParts(body, WORK, finalWork);
-    pushParts(body, CARRY, carryCount);
-    pushParts(body, MOVE, moveCount);
-    return body;
-}
-
 function generateUniqueCreepName(baseName, roomName) {
-    const epoch = (Memory.rooms && Memory.rooms[roomName] && Memory.rooms[roomName].Epoch) || 0;
+    const roomMem = Memory.rooms && Memory.rooms[roomName];
+    const epoch = (roomMem && (roomMem.Epoch ?? roomMem.epoch)) || 0;
     const prefix = `${baseName || 'Creep'}_${Game.time % 3000}_${epoch}`;
     if (!Game.creeps[prefix]) {
         return prefix;
@@ -301,7 +253,7 @@ function resolveBody(spawn, rcl, energy, branchName, roleName, roomName, SMADSRe
     if (branchName === 'decoy') {
         body = [MOVE, MOVE, MOVE, RANGED_ATTACK, HEAL, ATTACK];
     } else if (roleName === 'feeder') {
-        return buildFeederBody(energy, roomName);
+        body = buildFeederBody(rcl, energy, roomName);
     } else if (branchName === 'military') {
         if (roleName === 'unionRecon') {
             body = [MOVE, MOVE, ATTACK];
@@ -327,7 +279,10 @@ function resolveBody(spawn, rcl, energy, branchName, roleName, roomName, SMADSRe
         } else if (roleName === 'upgrader' && currentRCL === 8 && storageState === 1) {
             body = buildStandardLaborBody(energy, 1, Math.max(1, Math.floor(baseParts / 4)));
         } else if (roleName === 'upgrader' && currentRCL < 8) {
-            body = buildUpgraderBody(energy, SMADSResult);
+            const maxLowRclUnits = storageState === 1
+                ? Math.max(1, Math.floor(baseParts / 4))
+                : Math.max(1, Math.floor(baseParts / 2));
+            body = buildStandardLaborBody(energy, 1, maxLowRclUnits);
         }
     } else if (branchName === 'stargate') {
         if (roleName === 'reserver' || roleName === 'claim') {
@@ -345,8 +300,10 @@ function resolveBody(spawn, rcl, energy, branchName, roleName, roomName, SMADSRe
 
     if (spawn && spawn.room && getBodyCost(body) > spawn.room.energyAvailable) {
         if (branchName === 'labor' && (roleName === 'harvester' || roleName === 'pioneer' || roleName === 'builder')) {
-            return buildStandardLaborBody(spawn.room.energyAvailable, 1, 16);
+            const fallback = buildStandardLaborBody(spawn.room.energyAvailable, 1, 16);
+            return fallback.length > 0 ? fallback : [];
         }
+        return [];
     }
 
     return body;
@@ -372,13 +329,18 @@ module.exports = function() {
 
         const body = resolveBody(this, rcl, energy, branchName, roleName, roomName, SMADSResult);
         if (!Array.isArray(body) || body.length === 0 || body.length > MAX_CREEP_PARTS) {
-            return (branchName === 'labor' && roleName === 'feeder')
-                ? ERR_NOT_ENOUGH_ENERGY
-                : ERR_INVALID_ARGS;
+            if (branchName === 'labor' && roleName === 'feeder') {
+                return ERR_NOT_ENOUGH_ENERGY;
+            }
+            if (this.room && this.room.energyAvailable < 150) {
+                return ERR_NOT_ENOUGH_ENERGY;
+            }
+            return ERR_INVALID_ARGS;
         }
 
         const startToken = branchName === 'military' ? 1 : 0;
-        const epoch = (Memory.rooms && Memory.rooms[roomName] && Memory.rooms[roomName].Epoch) || 0;
+        const roomMem = Memory.rooms && Memory.rooms[roomName];
+        const epoch = (roomMem && (roomMem.Epoch ?? roomMem.epoch)) || 0;
         const uniqueName = generateUniqueCreepName(creepName, roomName);
 
         return this.spawnCreep(body, uniqueName, {
@@ -391,6 +353,7 @@ module.exports = function() {
                 homeRoom: roomName,
                 workingRoom: roomName,
                 epoch,
+                Epoch: epoch,
                 light: 'red'
             }
         });

@@ -47,7 +47,7 @@ const LABOR_ROLES = {
         if (debug) creep.say('achoo');
         roleExtractor.run(creep, roomName);
     },
-    pioneer:   (creep) => rolePioneer.run(creep),
+   
     unionizer: (creep) => roleUnionizer.run(creep),
     mason:     (creep) => roleUnionizer.run(creep)
 };
@@ -125,6 +125,17 @@ module.exports = {
                     continue;
                 }
 
+                if (role === 'pioneer') {
+                    const roomMem = roomsMem[roomName];
+                    const retirementAge = roomMem ? (roomMem.retirementAge || 0) : 0;
+
+                    if (creep.ticksToLive >= retirementAge) {
+                        rolePioneer.run(creep)
+                    } else {
+                        roleRetired.run(creep, roomName);
+                    }
+                    continue;
+                }
                 const handler = LABOR_ROLES[role];
                 if (handler) {
                     handler(creep, roomName, debug);

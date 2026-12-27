@@ -30,7 +30,7 @@ const SMAWTH = require('SMAWTH');
 const Epoch = require('tick.Epoch');
 const friendlyManager = require('friendlyManagement');
 const resolutionManagement = require('tick.resolutionManagement');
-
+const siteManagement = require('tick.constructionManagement');
 // ====================================================================
 // CONSTANTS & COMBAT PARAMETERS
 // ====================================================================
@@ -291,8 +291,8 @@ module.exports = {
         const estateSize = resolution.estates;
         const cacheDuration = resolution.towerCacheDuration;
         const smawthLimit = resolution.smawthDeltaLimit;
-
         const roomMem = Memory.rooms[roomName];
+        const siteState = siteManagement.get(roomName)
         const repairState = repairManagement.get(roomName);
 
         // If repairState > 1 just triggered while sleeping or on a restricted cache, wake up immediately
@@ -355,7 +355,7 @@ module.exports = {
                 const shiftPeriod = Math.ceil(Math.max(estateSize + currentRCL, 2));
                 const endEraMinDelta = smawthLimit / ((1 + repairState) ** (1 + repairState));
 
-                const isOnShift = (epoch % shiftPeriod === 0 || SMAWTHDeltaEra <= endEraMinDelta) && !isDefenseMaxed;
+                const isOnShift = (epoch % shiftPeriod === 0 || SMAWTHDeltaEra <= endEraMinDelta) && !isDefenseMaxed && siteState == 0;
 
                 if (isOnShift) {
                     activeMaxHits = MAX_WALL_HITS;
@@ -375,7 +375,7 @@ module.exports = {
                         }
                     }
                 } else {
-                    activeMaxHits = isDefenseMaxed ? MAX_WALL_HITS : 750000 + Math.ceil((100000 * epoch) / 16); // + ...
+                    activeMaxHits = isDefenseMaxed ? MAX_WALL_HITS : 750000 + (1500* epoch); // + ...
                     for (let i = 0, len = allStructures.length; i < len; i++) {
                         const s = allStructures[i];
                         const type = s.structureType;

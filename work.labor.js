@@ -97,6 +97,16 @@ function findSoonestRegeneratingSource(room) {
     return soonest;
 }
 
+function hasRoomUpgrader(room) {
+    const creeps = room.find(FIND_MY_CREEPS);
+    for (let i = 0; i < creeps.length; i++) {
+        if (creeps[i].memory && creeps[i].memory.role === 'upgrader') {
+            return true;
+        }
+    }
+    return false;
+}
+
 module.exports = {
     work: function(creep, roomName, source) {
         if (!creep || !creep.room || !roomName || !creep.memory) {
@@ -252,7 +262,7 @@ module.exports = {
         }
 
         // Stage 9: Stage at soonest-respawning depleted source or upgrade when storageState === 1 or RCL 8
-        if (storageState === 1 || currentRCL === 8) {
+        if (storageState === 1) {
             const nextSource = findSoonestRegeneratingSource(creep.room);
             if (nextSource) {
                 if (nextSource.ticksToRegeneration > SMADS.get(roomName)) {
@@ -266,8 +276,8 @@ module.exports = {
             }
         }
 
-        // Stage 10: Default fallback to upgrade controller below RCL 8
-        if (creep.room.controller && currentRCL < 8) {
+        // Stage 10: Fallback to upgrade controller when no owned creep in the room has role 'upgrader'
+        if (creep.room.controller && (!hasRoomUpgrader(creep.room)  || currentRCL < 8)) {
             if (creep.upgradeController(creep.room.controller) === ERR_NOT_IN_RANGE) {
                 creep.moveTo(creep.room.controller, moveOpts);
             }

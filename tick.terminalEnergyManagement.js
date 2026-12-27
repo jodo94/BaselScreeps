@@ -5,6 +5,7 @@
  * task.terminalFilling (or similar)
  */
 const isLocalMineralProfitable = require('tick.isLocalMineralProfitable');
+
 module.exports = {
     saigon: function(roomName) {
     const room = Game.rooms[roomName];

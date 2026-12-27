@@ -38,8 +38,8 @@ module.exports = {
                 calculatedOffset += roomName.charCodeAt(i);
             }
             offsetCache[roomName] = calculatedOffset;
-        }
-        // autoRebuilder.snapshot(Game.rooms[roomName]);
+        } 
+  
         const roomOffset = offsetCache[roomName];
         if ((gameTime + roomOffset) % 50000 === 0) {
             isLocalMineralProfitable.set(roomName);
@@ -112,9 +112,10 @@ module.exports = {
             }
         }    
         const frequentUpdateLimiter = Math.ceil(resolutionManagement.getFrequentUpdateLimiter())
+        
         // --- 2. High-Frequency Room Management Ticks ---
         const needsFrequentUpdate = ((gameTime + roomOffset) % frequentUpdateLimiter === 0);
-        const roomIsImportant =  ((gameTime + roomOffset) % Math.ceil(frequentUpdateLimiter/8) === 0) &&  (((Memory.needPioneer == 1 || Memory.needClaim == 1) && Memory.motherRoom == roomName) || (Memory.atWar == 1 && Memory.fatherRoom == roomName))
+        const roomIsImportant =  ((gameTime + roomOffset) % Math.ceil(frequentUpdateLimiter/3) === 0) &&  (((Memory.needPioneer == 1 || Memory.needClaim == 1) && Memory.motherRoom == roomName) || (Memory.atWar == 1 && Memory.fatherRoom == roomName))
          
         if (needsFrequentUpdate || hostiles.length > 0 || (Memory.atWar == 1 && Memory.fatherRoom == roomName)) {
             factoryManagement.tick(roomName);
@@ -135,10 +136,15 @@ module.exports = {
         }
 
         // --- 4. Background Maintenance ---
-        if (gameTime % 7 === 0){linkManagement.tick(roomName)};
+        if (gameTime % 10 === 0){linkManagement.tick(roomName)};
         
         if ((gameTime + roomOffset) % 2000 === 0 && Epoch.get(roomName) > 100) {
             decayAnalyzer.getCostPerTick(roomName);
+        }
+        
+        const debugMode = Memory.debug;
+        if (debugMode == 'build'){
+            autoRebuilder.snapshot(Game.rooms[roomName]);
         }
     }
 };
