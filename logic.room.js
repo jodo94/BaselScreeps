@@ -98,7 +98,7 @@ module.exports = {
         const hasSufficientBucket = bucket > dynamicBucketThreshold;
         const isBucketFull = bucket === 10000;
         const midwifeLimiter = Math.max(1, Math.ceil(resolutionManagement.getMidwifeLimiter()));
-        const importantTickInterval = Math.max(1, Math.ceil(midwifeLimiter / 5));
+        const importantTickInterval = Math.max(1, Math.ceil(midwifeLimiter/4));
 
         const isMidwifeNormalTick = gameTime % midwifeLimiter === 0;
         const isMidwifeImportantTick = gameTime % importantTickInterval === 0;
@@ -133,7 +133,7 @@ module.exports = {
                 rampartManagement.manageRamparts(room);
             }
 
-            ticker.tocker(roomName, gameTime, hostiles);
+            ticker.tocker(roomName, gameTime, hostiles, currentRCL);
 
             if (hasSufficientBucket || hasHostiles || repairManagement.get(roomName) > 0) {
                 tower.run(roomName, hostiles, currentRCL);

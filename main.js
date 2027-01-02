@@ -1,4 +1,4 @@
-// ==========================================
+ // ==========================================
 // MODULE IMPORTS
 // ==========================================
 const arbitragePixel = require('arbitrage.pixel');
@@ -276,7 +276,7 @@ module.exports.loop = function () {
             const utcDate = now.getUTCDate();
             const isTargetWindow = (utcYear === 2026 && utcMonth === 11) || (utcYear === 2027 && utcMonth === 0);
 
-            if (shard === 'shard3' && isTargetWindow) sendEnergy('E48S56');
+       
             if (Memory.numOfEstates !== ownedRoomsCount) Memory.numOfEstates = ownedRoomsCount;
 
             if (Memory.lastArchiveDate !== dateString) {
@@ -315,10 +315,10 @@ module.exports.loop = function () {
     }
 
     if (typeof bucket === 'number') {
-        if (bucket < 9000 && bucketTrackerAvgGain < 100) {
-            resolutionManagement.recordBucketError(false, bucket);
-        } else if (bucket >= 9000) {
-            resolutionManagement.tryStepDown(bucket);
+        if (bucket < 9900 && bucketTrackerAvgGain < 0.44) {
+            resolutionManagement.recordBucketError(false, bucket, bucketTrackerAvgGain);
+        } else if (bucket >= 9900 || bucketTrackerAvgGain > 3) {
+            resolutionManagement.tryStepDown(bucket, bucketTrackerAvgGain);
         }
     }
 

@@ -16,6 +16,8 @@ const roleDecoy = require('role.decoy');
 const roleUpgrader = require('role.upgrader');
 const roleVanguard = require('role.Vanguard');
 const roleVanguardDismantler = require('role.VanguardDismantler');
+const roleReserveHarvester = require('role.reserveHarvester');
+
 const LOW_BUCKET_THRESHOLD = 500;
 
 // O(1) Dispatch Table: Military & Decoy Branches
@@ -35,25 +37,25 @@ const MILITARY_ROLES = {
 
 // O(1) Dispatch Table: Non-Harvester Labor Roles
 const LABOR_ROLES = {
-    retired:   (creep, roomName) => roleRetired.run(creep, roomName),
-    feeder:    (creep, roomName) => roleFeeder.run(creep, roomName),
-    builder:   (creep, roomName, debug) => {
+    retired:          (creep, roomName) => roleRetired.run(creep, roomName),
+    feeder:           (creep, roomName) => roleFeeder.run(creep, roomName),
+    reserveHarvester: (creep, roomName) => roleReserveHarvester.run(creep, roomName),
+    builder:          (creep, roomName, debug) => {
         if (debug) creep.say('🛠️');
         roleBuilder.run(creep, roomName);
     },
-    upgrader:  (creep, roomName) => roleUpgrader.run(creep, roomName),
-    upgraders: (creep, roomName) => roleUpgrader.run(creep, roomName),
-    extractor: (creep, roomName, debug) => {
+    upgrader:         (creep, roomName) => roleUpgrader.run(creep, roomName),
+    upgraders:        (creep, roomName) => roleUpgrader.run(creep, roomName),
+    extractor:        (creep, roomName, debug) => {
         if (debug) creep.say('achoo');
         roleExtractor.run(creep, roomName);
     },
-   
-    unionizer: (creep) => roleUnionizer.run(creep),
-    mason:     (creep) => roleUnionizer.run(creep)
+    unionizer:        (creep) => roleUnionizer.run(creep),
+    mason:            (creep) => roleUnionizer.run(creep)
 };
 
 // Roles safe to pause for 1 tick if CPU bucket drops critically low (< 500)
-const THROTTLEABLE_LABOR_ROLES = new Set([ 'builder', 'extractor', 'retired']);
+const THROTTLEABLE_LABOR_ROLES = new Set(['builder', 'extractor', 'retired']);
 
 module.exports = {
     run: function(bucket = 10000) {
@@ -66,7 +68,8 @@ module.exports = {
         const roomsMem = Memory.rooms || (Memory.rooms = {});
         const lowBucket = bucket < LOW_BUCKET_THRESHOLD;
         Memory.globalNumberOfPioneers = 0;
-         Memory.globalNumberOfVanguards = 0; //NEED TO REPLACE THIS WITH STATE MANAGEMENT, AS RIGHT NOW THIS IS, EFFECTIVELY ACTUALLY A STATE RATHER THAN A COUNT
+        Memory.globalNumberOfVanguards = 0; //NEED TO REPLACE THIS WITH STATE MANAGEMENT, AS RIGHT NOW THIS IS, EFFECTIVELY ACTUALLY A STATE RATHER THAN A COUNT
+
         // O(1) room-scoped check instead of O(N) _.sum(Game.creeps) across the empire
         const meetingRoom = Memory.meetingRoomName;
         const meetingReady = !isShard3 && Boolean(
@@ -96,16 +99,13 @@ module.exports = {
 
             const branch = mem.branch;
             const role = mem.role;
-// Inside work(creep, roomName, storageState) for debugging a specific creep:
 
             // Branch 1: Military & Decoy
             if (branch === 'military' || branch === 'decoy') {
                 const handler = MILITARY_ROLES[role];
                 if (handler) {
                     handler(creep, roomName, lightMode);
-                } //else if (branch === 'decoy') {
-                  //  roleDecoy.run(creep);
-                //}
+                }
                 continue;
             }
 
@@ -130,12 +130,13 @@ module.exports = {
                     const retirementAge = roomMem ? (roomMem.retirementAge || 0) : 0;
 
                     if (creep.ticksToLive >= retirementAge) {
-                        rolePioneer.run(creep)
+                        rolePioneer.run(creep);
                     } else {
                         roleRetired.run(creep, roomName);
                     }
                     continue;
                 }
+
                 const handler = LABOR_ROLES[role];
                 if (handler) {
                     handler(creep, roomName, debug);

@@ -51,6 +51,36 @@ function buildStandardLaborBody(energy, minUnits = 1, maxUnits = 16) {
     return body;
 }
 
+function buildReserveHarvesterBody(energy, maxStandardUnits = 16) {
+    const safeEnergy = Number.isFinite(energy) ? energy : 0;
+    if (safeEnergy < 200) {
+        return [];
+    }
+
+    // Mirror a normal harvester's CARRY and MOVE counts (capped to leave room for up to 5 WORK)
+    const standardUnits = Math.min(maxStandardUnits, Math.floor(safeEnergy / 200));
+    const workCount = Math.min(5, Math.max(1, standardUnits));
+    const remainingEnergy = Math.max(0, safeEnergy - workCount * 100);
+    const carryMovePairs = Math.min(
+        standardUnits,
+        Math.floor(remainingEnergy / 100),
+        Math.floor((MAX_CREEP_PARTS - workCount) / 2)
+    );
+
+    const carryCount = Math.max(1, carryMovePairs);
+    const moveCount = Math.max(1, carryMovePairs);
+
+    const body = [];
+    pushParts(body, CARRY, carryCount);
+    pushParts(body, WORK, workCount);
+    pushParts(body, MOVE, moveCount);
+
+    while (body.length > 0 && getBodyCost(body) > safeEnergy) {
+        body.pop();
+    }
+    return body;
+}
+
 function buildFeederBody(rcl, energy, roomName) {
     const costWorkUnit = 100;
     const costCarryUnit = 100; // 50 CARRY + 50 MOVE
@@ -72,10 +102,9 @@ function buildFeederBody(rcl, energy, roomName) {
         currentEnergy -= costCarryUnit;
     }
 
-    const denominator = (Game.shard && Game.shard.name === 'shard3' && (roomName === Memory.fatherRoom || rcl < 8)) ? 1 : 1.5;
     const finalWork = Math.max(1, workCount);
-    const finalCarry = Math.max(1, Math.ceil(carryCount / denominator));
-    const finalMove = Math.max(1, Math.ceil(moveCount / denominator));
+    const finalCarry = Math.max(1, carryCount);
+    const finalMove = Math.max(1, moveCount);
 
     if (finalWork + finalCarry + finalMove > MAX_CREEP_PARTS) {
         return [];
@@ -254,6 +283,8 @@ function resolveBody(spawn, rcl, energy, branchName, roleName, roomName, SMADSRe
         body = [MOVE, MOVE, MOVE, RANGED_ATTACK, HEAL, ATTACK];
     } else if (roleName === 'feeder') {
         body = buildFeederBody(rcl, energy, roomName);
+    } else if (roleName === 'reserveHarvester') {
+        body = buildReserveHarvesterBody(energy, 16);
     } else if (branchName === 'military') {
         if (roleName === 'unionRecon') {
             body = [MOVE, MOVE, ATTACK];
@@ -299,6 +330,10 @@ function resolveBody(spawn, rcl, energy, branchName, roleName, roomName, SMADSRe
     }
 
     if (spawn && spawn.room && getBodyCost(body) > spawn.room.energyAvailable) {
+        if (branchName === 'labor' && roleName === 'reserveHarvester') {
+            const fallback = buildReserveHarvesterBody(spawn.room.energyAvailable, 16);
+            return fallback.length > 0 ? fallback : [];
+        }
         if (branchName === 'labor' && (roleName === 'harvester' || roleName === 'pioneer' || roleName === 'builder')) {
             const fallback = buildStandardLaborBody(spawn.room.energyAvailable, 1, 16);
             return fallback.length > 0 ? fallback : [];
@@ -314,7 +349,7 @@ module.exports = function() {
         return;
     }
 
-    StructureSpawn.prototype.createCustomCreep = function(rcl, energy, branchName, roleName, roomName, repairState, SMADSResult) {
+    StructureSpawn.prototype.createCustomCreep = function(rcl, energy, branchName, roleName, roomName, repairState, SMADSResult, extraMemory) {
         if (!this || this.spawning) {
             return ERR_BUSY;
         }
@@ -343,19 +378,28 @@ module.exports = function() {
         const epoch = (roomMem && (roomMem.Epoch ?? roomMem.epoch)) || 0;
         const uniqueName = generateUniqueCreepName(creepName, roomName);
 
-        return this.spawnCreep(body, uniqueName, {
-            memory: {
-                branch: branchName,
-                role: roleName,
-                working: false,
-                dfsToken: startToken,
-                birthTime: Game.time,
-                homeRoom: roomName,
-                workingRoom: roomName,
-                epoch,
-                Epoch: epoch,
-                light: 'red'
-            }
-        });
+        const memory = {
+            branch: branchName,
+            role: roleName,
+            working: false,
+            dfsToken: startToken,
+            birthTime: Game.time,
+            homeRoom: roomName,
+            workingRoom: roomName,
+            epoch,
+            Epoch: epoch,
+            light: 'red'
+        };
+        if (!Memory.rooms) {
+            Memory.rooms = {};
+        }
+        if (!Memory.rooms[roomName]) {
+            Memory.rooms[roomName] = {};
+        }
+        if (Memory.rooms[roomName].spawnState === undefined) {
+            Memory.rooms[roomName].spawnState = 1;
+        }
+        Memory.rooms[roomName].spawnState = 1;
+        return this.spawnCreep(body, uniqueName, { memory });
     };
 };

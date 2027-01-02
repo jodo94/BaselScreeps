@@ -30,7 +30,7 @@ const resolutionManagement = require('tick.resolutionManagement');
 const offsetCache = {};
 
 module.exports = {
-    tocker: function (roomName, gameTime, hostiles) {
+    tocker: function (roomName, gameTime, hostiles, currentRCL) {
         // --- 0. OFFSET & TIME SYNCHRONIZATION ---
         if (offsetCache[roomName] === undefined) {
             let calculatedOffset = 0;
@@ -115,9 +115,10 @@ module.exports = {
         
         // --- 2. High-Frequency Room Management Ticks ---
         const needsFrequentUpdate = ((gameTime + roomOffset) % frequentUpdateLimiter === 0);
-        const roomIsImportant =  ((gameTime + roomOffset) % Math.ceil(frequentUpdateLimiter/3) === 0) &&  (((Memory.needPioneer == 1 || Memory.needClaim == 1) && Memory.motherRoom == roomName) || (Memory.atWar == 1 && Memory.fatherRoom == roomName))
+        const roomIsImportant =  ((gameTime + roomOffset) % Math.ceil(frequentUpdateLimiter/4) === 0) &&  ( currentRCL < 8 || ((Memory.needPioneer == 1 || Memory.needClaim == 1) && Memory.motherRoom == roomName) || (Memory.atWar == 1 && Memory.fatherRoom == roomName))
          
         if (needsFrequentUpdate || hostiles.length > 0 || (Memory.atWar == 1 && Memory.fatherRoom == roomName)) {
+            spawnEnergyManagement.tick(roomName);
             factoryManagement.tick(roomName);
             autoRebuilder.run(Game.rooms[roomName]);
             towerEnergyManagement.tick(roomName);

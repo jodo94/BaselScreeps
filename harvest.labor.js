@@ -5,6 +5,65 @@ const resolutionManagement = require('tick.resolutionManagement');
 const MIN_WORK_ENERGY_RATIO = 0.5;
 const EMERGENCY_REPAIR_THRESHOLD = 50;
 
+function getRoomTickCache(room) {
+    if (!room) return null;
+    if (!global.roomCache) {
+        global.roomCache = {};
+    }
+    const now = Game.time;
+    const existing = global.roomCache[room.name];
+    if (existing && existing.tick === now) {
+        return existing;
+    }
+    const fresh = { tick: now };
+    global.roomCache[room.name] = fresh;
+    return fresh;
+}
+
+function getCachedStructures(room) {
+    const cache = getRoomTickCache(room);
+    if (!cache) return room.find(FIND_STRUCTURES);
+    if (!cache.structures) {
+        cache.structures = room.find(FIND_STRUCTURES);
+    }
+    return cache.structures;
+}
+
+function getCachedMyStructures(room) {
+    const cache = getRoomTickCache(room);
+    if (!cache) return room.find(FIND_MY_STRUCTURES);
+    if (!cache.myStructures) {
+        cache.myStructures = room.find(FIND_MY_STRUCTURES);
+    }
+    return cache.myStructures;
+}
+
+function getCachedSources(room) {
+    const cache = getRoomTickCache(room);
+    if (!cache) return room.find(FIND_SOURCES);
+    if (!cache.sources) {
+        cache.sources = room.find(FIND_SOURCES);
+    }
+    return cache.sources;
+}
+
+function findClosestInList(pos, list, predicate) {
+    if (!pos || !Array.isArray(list) || list.length === 0) return null;
+    let best = null;
+    let bestRange = Infinity;
+    for (let i = 0; i < list.length; i++) {
+        const item = list[i];
+        if (!item || !item.pos) continue;
+        if (predicate && !predicate(item)) continue;
+        const range = pos.getRangeTo(item.pos);
+        if (range < bestRange) {
+            bestRange = range;
+            best = item;
+        }
+    }
+    return best;
+}
+
 function withdrawEnergy(creep, target, moveOpts) {
     if (!target || !target.store || target.store.getUsedCapacity(RESOURCE_ENERGY) <= 0) {
         return false;
@@ -18,24 +77,34 @@ function withdrawEnergy(creep, target, moveOpts) {
 }
 
 function findAvailableContainer(creep) {
-    return creep.pos.findClosestByRange(FIND_STRUCTURES, {
-        filter: (s) =>
+    const structures = getCachedStructures(creep.room);
+    return findClosestInList(
+        creep.pos,
+        structures,
+        (s) =>
             s.structureType === STRUCTURE_CONTAINER &&
+            s.store &&
             s.store.getUsedCapacity(RESOURCE_ENERGY) > 0
-    });
+    );
 }
 
 function findAvailableFactory(room) {
-    const factories = room.find(FIND_MY_STRUCTURES, {
-        filter: (s) =>
+    const myStructures = getCachedMyStructures(room);
+    for (let i = 0; i < myStructures.length; i++) {
+        const s = myStructures[i];
+        if (
             s.structureType === STRUCTURE_FACTORY &&
+            s.store &&
             s.store.getUsedCapacity(RESOURCE_ENERGY) > 0
-    });
-    return factories.length > 0 ? factories[0] : null;
+        ) {
+            return s;
+        }
+    }
+    return null;
 }
 
 function handleDepletedFallback(creep, isEmpty, moveOpts) {
-    const sources = creep.room.find(FIND_SOURCES);
+    const sources = getCachedSources(creep.room);
     let soonestSource = null;
     let minTicks = Infinity;
 
@@ -104,7 +173,7 @@ module.exports = {
             return;
         }
 
-        // 4. Withdrawal: Containers (lazy-evaluated)
+        // 4. Withdrawal: Containers (lazy-evaluated via per-tick cache)
         if (spawnState === 1) {
             const container = findAvailableContainer(creep);
             if (withdrawEnergy(creep, container, moveOpts)) {
@@ -117,7 +186,7 @@ module.exports = {
             return;
         }
 
-        // 6. Withdrawal: Factory (lazy-evaluated)
+        // 6. Withdrawal: Factory (lazy-evaluated via per-tick cache)
         if (factoryState === 0) {
             const factory = findAvailableFactory(creep.room);
             if (withdrawEnergy(creep, factory, moveOpts)) {

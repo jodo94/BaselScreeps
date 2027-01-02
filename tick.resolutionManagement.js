@@ -18,25 +18,33 @@
  *      toward a safe floor.
  * ==============================================================================
  */
-
+const N_STEP_SIZE = 16;
 const BASE_SMAWTH_CEILING = 300000000;
 const SMAWTH_FLOOR = 1000;
 const MIN_ESTATES = -10;
 const LOG_RESOLUTION_SCALE = 0;
 const MIN_ORDER_CACHE_TTL = 15;
-const MIN_LINEAR_SCALE = -10;
-const MAX_LINEAR_SCALE = 22;
+const MIN_LINEAR_SCALE = -23 * N_STEP_SIZE;
+const MAX_LINEAR_SCALE = 23 * N_STEP_SIZE;
 
 // Upgrader Downgrade Factor Bounds
-const MIN_DOWNGRADE_FACTOR = 20000;
+const MIN_DOWNGRADE_FACTOR = 15000;
 const MAX_DOWNGRADE_FACTOR = 25000;
 const DOWNGRADE_SCALE_NUMERATOR = 640000;
 
-// Cooldowns & thresholds for automatic linear scale adjustments
-const ERROR_COOLDOWN_TICKS = 1750;    // Minimum ticks between +1 penalty increments
-const RECOVERY_COOLDOWN_TICKS = 1750; // Minimum ticks between -1 recovery step-downs
-const HEALTHY_BUCKET_THRESHOLD = 9000;
+// Cooldown divisors & thresholds for automatic linear scale adjustments
+const STEP_UP_BUCKET_DIVISOR = 5;
+const STEP_DOWN_BUCKET_DIVISOR = 2;
+const HEALTHY_BUCKET_THRESHOLD = 9900;
+const STEP_UP_AVG_GAIN_THRESHOLD = 1;
+const STEP_DOWN_AVG_GAIN_THRESHOLD = 3;
 
+let bucketTrackerRef = null;
+try {
+    bucketTrackerRef = require('bucketTracker');
+} catch (e) {
+    bucketTrackerRef = null;
+}
 
 function formatSigned(num) {
     if (num > 0) return `+${num}`;
@@ -47,6 +55,28 @@ function clampLinearScale(value) {
     const numeric = Number(value);
     if (!Number.isFinite(numeric)) return 0;
     return Math.min(MAX_LINEAR_SCALE, Math.max(MIN_LINEAR_SCALE, numeric));
+}
+
+function getBucketCooldownTicks(bucket, divisor) {
+    const numericBucket = Number(bucket);
+    if (!Number.isFinite(numericBucket) || numericBucket < 0) {
+        return 0;
+    }
+
+    return Math.max(1, Math.ceil(numericBucket / divisor));
+}
+
+function resolveAvgGain(avgGain) {
+    if (typeof avgGain === 'number' && Number.isFinite(avgGain)) {
+        return avgGain;
+    }
+    if (bucketTrackerRef && typeof bucketTrackerRef.getAverageGain === 'function') {
+        const tracked = bucketTrackerRef.getAverageGain();
+        if (typeof tracked === 'number' && Number.isFinite(tracked)) {
+            return tracked;
+        }
+    }
+    return 0;
 }
 
 module.exports = {
@@ -62,14 +92,15 @@ module.exports = {
 
     /**
      * Increments Memory.linearResolutionScale by +1 (up to MAX_LINEAR_SCALE)
-     * when a CPU bucket error occurs. Gated by a tick cooldown so sustained
-     * low-bucket ticks don't runaway-scale.
+     * when bucket < HEALTHY_BUCKET_THRESHOLD and avgGain < STEP_UP_AVG_GAIN_THRESHOLD.
+     * Gated by a tick cooldown of bucket / STEP_UP_BUCKET_DIVISOR.
      *
-     * @param {boolean} [force=false] - Bypass the tick cooldown if true.
-     * @param {number} [bucket=Game.cpu.bucket] - Current CPU bucket for logging.
+     * @param {boolean} [force=false] - Bypass the tick cooldown & threshold check if true.
+     * @param {number} [bucket=Game.cpu.bucket] - Current CPU bucket for cooldown & logging.
+     * @param {number} [avgGain] - Average bucket gain from bucketTracker.
      * @returns {Object} The active resolution state object.
      */
-    recordBucketError: function(force = false, bucket = Game.cpu.bucket) {
+    recordBucketError: function(force = false, bucket = Game.cpu.bucket, avgGain = undefined) {
         const currentScale = clampLinearScale(Memory.linearResolutionScale);
         if (Memory.linearResolutionScale !== currentScale) {
             Memory.linearResolutionScale = currentScale;
@@ -79,44 +110,58 @@ module.exports = {
             return this.get();
         }
 
-        const lowBucketOverride = Number.isFinite(bucket) && bucket < 10 && currentScale < 50 && this.getEstates() > -1;
+        const effectiveAvgGain = resolveAvgGain(avgGain);
+        const lowBucketOverride = Number.isFinite(bucket) && bucket < 10 && currentScale < (23 *  N_STEP_SIZE) && this.getEstates() > -1;
+        const meetsErrorCondition = typeof bucket === 'number' && bucket < HEALTHY_BUCKET_THRESHOLD && effectiveAvgGain < STEP_UP_AVG_GAIN_THRESHOLD;
+        if (!force && !lowBucketOverride && !meetsErrorCondition) {
+            return this.get();
+        }
+
         const nextAllowed = Memory.nextResolutionChangeTick || 0;
         if (!force && !lowBucketOverride && Game.time < nextAllowed) {
             return this.get();
         }
 
         Memory.linearResolutionScale = clampLinearScale(currentScale + 1);
-        Memory.nextResolutionChangeTick = Game.time + ERROR_COOLDOWN_TICKS;
+        const cooldownTicks = getBucketCooldownTicks(bucket, STEP_UP_BUCKET_DIVISOR);
+        Memory.nextResolutionChangeTick = Game.time + cooldownTicks;
 
         const data = this.set();
-        console.log(`⚠️ [Resolution Manager] CPU Bucket low (${bucket})! Linear Scale stepped UP to ${formatSigned(Memory.linearResolutionScale)} (Effective Estates: ${data.estates}).`);
-        Game.notify(`⚠️ [Resolution Manager] CPU Bucket low (${bucket})! Linear Scale stepped UP to ${formatSigned(Memory.linearResolutionScale)} (Effective Estates: ${data.estates}).`);
+        bucketTrackerRef.reset(bucket);
+        console.log(`⚠️ [Resolution Manager] CPU Bucket low (${bucket}, avgGain: ${effectiveAvgGain})! Linear Scale stepped UP to ${formatSigned(Memory.linearResolutionScale)} (Effective Estates: ${data.estates}, Cooldown: ${cooldownTicks} ticks).`);
+        Game.notify(`⚠️ [Resolution Manager] CPU Bucket low (${bucket}, avgGain: ${effectiveAvgGain})! Linear Scale stepped UP to ${formatSigned(Memory.linearResolutionScale)} (Effective Estates: ${data.estates}, Cooldown: ${cooldownTicks} ticks).`);
         return data;
     },
 
     /**
      * Steps Memory.linearResolutionScale down by -1 if above MIN_LINEAR_SCALE,
-     * the CPU bucket is healthy (>= HEALTHY_BUCKET_THRESHOLD), and the recovery
-     * cooldown has elapsed.
+     * the CPU bucket is healthy (>= HEALTHY_BUCKET_THRESHOLD) or avgGain >
+     * STEP_DOWN_AVG_GAIN_THRESHOLD, and the cooldown has elapsed.
      *
      * @param {number} [bucket=Game.cpu.bucket] - Current CPU bucket.
+     * @param {number} [avgGain] - Average bucket gain from bucketTracker.
      * @returns {Object} The active resolution state object.
      */
-    tryStepDown: function(bucket = Game.cpu.bucket) {
+    tryStepDown: function(bucket = Game.cpu.bucket, avgGain = undefined) {
         const currentScale = clampLinearScale(Memory.linearResolutionScale);
         if (Memory.linearResolutionScale !== currentScale) {
             Memory.linearResolutionScale = currentScale;
         }
         if (currentScale <= MIN_LINEAR_SCALE) return this.get();
 
+        const effectiveAvgGain = resolveAvgGain(avgGain);
+        const meetsRecoveryCondition = typeof bucket === 'number' && (bucket >= HEALTHY_BUCKET_THRESHOLD || effectiveAvgGain > STEP_DOWN_AVG_GAIN_THRESHOLD);
         const nextAllowed = Memory.nextResolutionChangeTick || 0;
-        if (typeof bucket === 'number' && bucket >= HEALTHY_BUCKET_THRESHOLD && Game.time >= nextAllowed) {
+
+        if (meetsRecoveryCondition && Game.time >= nextAllowed) {
             Memory.linearResolutionScale = clampLinearScale(currentScale - 1);
-            Memory.nextResolutionChangeTick = Game.time + RECOVERY_COOLDOWN_TICKS;
+            const cooldownTicks = getBucketCooldownTicks(bucket, STEP_DOWN_BUCKET_DIVISOR);
+            Memory.nextResolutionChangeTick = Game.time + cooldownTicks;
 
             const data = this.set();
-            console.log(`✅ [Resolution Manager] Bucket healthy (${bucket}). Linear Scale stepped DOWN to ${formatSigned(Memory.linearResolutionScale)} (Effective Estates: ${data.estates}).`);
-            Game.notify(`✅ [Resolution Manager] Bucket healthy (${bucket}). Linear Scale stepped DOWN to ${formatSigned(Memory.linearResolutionScale)} (Effective Estates: ${data.estates}).`);
+            bucketTrackerRef.reset(bucket);
+            console.log(`✅ [Resolution Manager] Bucket healthy (${bucket}, avgGain: ${effectiveAvgGain}). Linear Scale stepped DOWN to ${formatSigned(Memory.linearResolutionScale)} (Effective Estates: ${data.estates}, Cooldown: ${cooldownTicks} ticks).`);
+            Game.notify(`✅ [Resolution Manager] Bucket healthy (${bucket}, avgGain: ${effectiveAvgGain}). Linear Scale stepped DOWN to ${formatSigned(Memory.linearResolutionScale)} (Effective Estates: ${data.estates}, Cooldown: ${cooldownTicks} ticks).`);
             return data;
         }
 
@@ -132,10 +177,11 @@ module.exports = {
      */
     resetLinearScale: function(value = 0) {
         Memory.linearResolutionScale = clampLinearScale(value);
-        Memory.nextResolutionChangeTick = Game.time + ERROR_COOLDOWN_TICKS;
+        const cooldownTicks = getBucketCooldownTicks(Game.cpu.bucket, STEP_UP_BUCKET_DIVISOR);
+        Memory.nextResolutionChangeTick = Game.time + cooldownTicks;
 
         const data = this.set();
-        console.log(`🔄 [Resolution Manager] Linear Scale set to ${formatSigned(Memory.linearResolutionScale)} (Effective Estates: ${data.estates}).`);
+        console.log(`🔄 [Resolution Manager] Linear Scale set to ${formatSigned(Memory.linearResolutionScale)} (Effective Estates: ${data.estates}, Cooldown: ${cooldownTicks} ticks).`);
         return data;
     },
 
@@ -157,18 +203,18 @@ module.exports = {
         }
 
         const safeEstates = Math.max(1, estates);
-        const limiterFunction = Math.ceil(Math.min(1000, Math.max(1, (4/3)*(safeEstates ** 2))));
+        const limiterFunction = Math.ceil( Math.max(1, (4/ N_STEP_SIZE)*(safeEstates ** 2)));
 
         // 1. SMAWTH Delta Era Limit
         const smawthDeltaLimit = Math.max((BASE_SMAWTH_CEILING / limiterFunction), SMAWTH_FLOOR) / (1 + solvDenominator);
 
         // 2. Room Execution update limiter and room Scale Probability
         const frequentUpdateLimiter = limiterFunction;
-        const midwifeLimiter = Math.ceil(limiterFunction * 2) + 1;
-        const scaleProbability = 1 / ((4/3)*(safeEstates ** 4));
+        const midwifeLimiter = Math.ceil(frequentUpdateLimiter* 2) + 1;
+        const scaleProbability = 1 / (N_STEP_SIZE*(safeEstates ** 4));
 
         // 3. Pathfinding Step Repetition (reusePath): Scales with estate count
-        const reusePath = Math.max(Math.ceil(limiterFunction/12) , 10);
+        const reusePath = Math.max(Math.min(Math.ceil(limiterFunction/20), 150) , 15);
 
         // 4. Market Order Cache TTL: Scales above the 15-tick minimum floor
         const orderCacheTTL = Math.ceil(Math.max(MIN_ORDER_CACHE_TTL,  frequentUpdateLimiter + 5));
@@ -268,7 +314,7 @@ module.exports = {
         return this.get().downgradeFactor;
     },
 
-   report: function() {
+    report: function() {
         const data = this.get();
         const gameTime = Game.time;
         const rawEstates = Memory.numOfEstates !== undefined ? Memory.numOfEstates : 'undefined (using floor)';

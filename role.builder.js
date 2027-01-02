@@ -11,6 +11,73 @@ const BOOST_COMPOUND = RESOURCE_CATALYZED_LEMERGIUM_ACID;
 const MIN_BOOST_COMPOUND = 30;
 const MIN_BOOST_ENERGY = 20;
 
+function getRoomTickCache(room) {
+    if (!room) return null;
+    if (!global.roomCache) {
+        global.roomCache = {};
+    }
+    const now = Game.time;
+    const existing = global.roomCache[room.name];
+    if (existing && existing.tick === now) {
+        return existing;
+    }
+    const fresh = { tick: now };
+    global.roomCache[room.name] = fresh;
+    return fresh;
+}
+
+function getCachedStructures(room) {
+    const cache = getRoomTickCache(room);
+    if (!cache) return room.find(FIND_STRUCTURES);
+    if (!cache.structures) {
+        cache.structures = room.find(FIND_STRUCTURES);
+    }
+    return cache.structures;
+}
+
+function getCachedMyStructures(room) {
+    const cache = getRoomTickCache(room);
+    if (!cache) return room.find(FIND_MY_STRUCTURES);
+    if (!cache.myStructures) {
+        cache.myStructures = room.find(FIND_MY_STRUCTURES);
+    }
+    return cache.myStructures;
+}
+
+function getCachedMyCreeps(room) {
+    const cache = getRoomTickCache(room);
+    if (!cache) return room.find(FIND_MY_CREEPS);
+    if (!cache.myCreeps) {
+        cache.myCreeps = room.find(FIND_MY_CREEPS);
+    }
+    return cache.myCreeps;
+}
+
+function getCachedConstructionSites(room) {
+    const cache = getRoomTickCache(room);
+    if (!cache) return room.find(FIND_CONSTRUCTION_SITES);
+    if (!cache.constructionSites) {
+        cache.constructionSites = room.find(FIND_CONSTRUCTION_SITES);
+    }
+    return cache.constructionSites;
+}
+
+function findClosestInList(pos, list) {
+    if (!pos || !Array.isArray(list) || list.length === 0) return null;
+    let best = null;
+    let bestRange = Infinity;
+    for (let i = 0; i < list.length; i++) {
+        const item = list[i];
+        if (!item || !item.pos) continue;
+        const range = pos.getRangeTo(item.pos);
+        if (range < bestRange) {
+            bestRange = range;
+            best = item;
+        }
+    }
+    return best;
+}
+
 /**
  * Finds the wall or rampart in the room with the lowest current hits below hitsMax.
  * @param {Room} room
@@ -21,18 +88,17 @@ function findLowestDefense(room) {
         return null;
     }
 
-    const defenses = room.find(FIND_STRUCTURES, {
-        filter: (s) =>
-            (s.structureType === STRUCTURE_RAMPART || s.structureType === STRUCTURE_WALL) &&
-            s.hits < s.hitsMax
-    });
-
+    const structures = getCachedStructures(room);
     let lowestDefense = null;
     let minHits = Infinity;
 
-    for (let i = 0; i < defenses.length; i++) {
-        const d = defenses[i];
-        if (d.hits < minHits) {
+    for (let i = 0; i < structures.length; i++) {
+        const d = structures[i];
+        if (
+            (d.structureType === STRUCTURE_RAMPART || d.structureType === STRUCTURE_WALL) &&
+            d.hits < d.hitsMax &&
+            d.hits < minHits
+        ) {
             minHits = d.hits;
             lowestDefense = d;
         }
@@ -47,14 +113,18 @@ function findLowestDefense(room) {
  * @returns {StructureLab|null}
  */
 function findBoostLab(room) {
-    const labs = room.find(FIND_MY_STRUCTURES, {
-        filter: (s) =>
+    const myStructures = getCachedMyStructures(room);
+    for (let i = 0; i < myStructures.length; i++) {
+        const s = myStructures[i];
+        if (
             s.structureType === STRUCTURE_LAB &&
             s.store.getUsedCapacity(BOOST_COMPOUND) >= MIN_BOOST_COMPOUND &&
             s.store.getUsedCapacity(RESOURCE_ENERGY) >= MIN_BOOST_ENERGY
-    });
-
-    return labs.length > 0 ? labs[0] : null;
+        ) {
+            return s;
+        }
+    }
+    return null;
 }
 
 /**
@@ -63,7 +133,7 @@ function findBoostLab(room) {
  * @returns {boolean}
  */
 function roomHasUpgrader(room) {
-    const creeps = room.find(FIND_MY_CREEPS);
+    const creeps = getCachedMyCreeps(room);
     for (let i = 0; i < creeps.length; i++) {
         if (creeps[i].memory && creeps[i].memory.role === 'upgrader') {
             return true;
@@ -142,7 +212,8 @@ module.exports = {
                 return;
             }
 
-            const constructionSite = creep.pos.findClosestByRange(FIND_CONSTRUCTION_SITES);
+            const sites = getCachedConstructionSites(creep.room);
+            const constructionSite = findClosestInList(creep.pos, sites);
             if (constructionSite) {
                 if (creep.build(constructionSite) === ERR_NOT_IN_RANGE) {
                     creep.moveTo(constructionSite);

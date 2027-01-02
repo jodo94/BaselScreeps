@@ -1,60 +1,58 @@
+function getCachedTowers(room) {
+    if (!room) return [];
+    if (!global.roomCache) global.roomCache = {};
+
+    const now = Game.time;
+    const entry = global.roomCache[room.name];
+    if (!entry || entry.tick !== now) {
+        global.roomCache[room.name] = { tick: now };
+    }
+
+    const cache = global.roomCache[room.name];
+    if (!cache.towers) {
+        const mine = cache.myStructures || (cache.myStructures = room.find(FIND_MY_STRUCTURES));
+        cache.towers = mine.filter((s) => s.structureType === STRUCTURE_TOWER);
+    }
+    return cache.towers;
+}
+
 module.exports = {
     tick: function(roomName) {
+        if (!Memory.rooms) Memory.rooms = {};
+        if (!Memory.rooms[roomName]) Memory.rooms[roomName] = {};
+        const roomMem = Memory.rooms[roomName];
+        if (roomMem.towerState === undefined) roomMem.towerState = 0;
 
-        // --- Memory Management ---
-        if (!Memory.rooms) {
-            Memory.rooms = {};
-        }
-        if (!Memory.rooms[roomName]) {
-            Memory.rooms[roomName] = {};
-        }
-        if (!Memory.rooms[roomName].towerState) {
-            Memory.rooms[roomName].towerState = 0;
-        }
-		let defenseMode = Memory.rooms[roomName].defenseMode;
-        // .find() returns an array, so we must check its length.
-        
-  
-        let towers = Game.rooms[roomName].find(FIND_MY_STRUCTURES, {
-                filter: (s) => s.structureType === STRUCTURE_TOWER
-        });
-        if (defenseMode > 0){
-            var emptyGoalPost = 0.85;
-        }
-        else {
-            var emptyGoalPost = 0.33
-        }
-        
-        
-        let emptyTowers = Game.rooms[roomName].find(FIND_MY_STRUCTURES, {
-                filter: (s) => s.structureType === STRUCTURE_TOWER && s.store.getUsedCapacity(RESOURCE_ENERGY) < (s.store.getCapacity(RESOURCE_ENERGY) *emptyGoalPost)
-        });
-        
-        let lowEnergyTowers = Game.rooms[roomName].find(FIND_MY_STRUCTURES, {
-            filter: (s) => s.structureType === STRUCTURE_TOWER && s.store.getUsedCapacity(RESOURCE_ENERGY) < (s.store.getCapacity(RESOURCE_ENERGY)*0.90)
-        });
+        const room = Game.rooms[roomName];
+        if (!room) return;
 
-        // If there are any empty towers and state is 0 (not filling)
-        if (emptyTowers.length > 0 && Memory.rooms[roomName].towerState == 0) {
-            Memory.rooms[roomName].towerState = 1; // sets the state to focus on filling up the towers
+        const defenseMode = roomMem.defenseMode || 0;
+        const emptyGoalPost = defenseMode > 0 ? 0.85 : 0.33;
+        const towers = getCachedTowers(room);
+
+        let hasEmptyTower = false;
+        let hasLowTower = false;
+
+        for (let i = 0; i < towers.length; i++) {
+            const store = towers[i].store;
+            const used = store.getUsedCapacity(RESOURCE_ENERGY);
+            const cap = store.getCapacity(RESOURCE_ENERGY);
+            if (used < cap * emptyGoalPost) hasEmptyTower = true;
+            if (used < cap * 0.90) hasLowTower = true;
+            if (hasEmptyTower && hasLowTower) break;
         }
-        // If there are NO low-energy towers and state is 1 (filling)
-        else if (lowEnergyTowers.length == 0 && Memory.rooms[roomName].towerState == 1) {
-            // Corrected typo from Memory.room to Memory.rooms
-            Memory.rooms[roomName].towerState = 0; // stop filling
+
+        if (hasEmptyTower && roomMem.towerState === 0) {
+            roomMem.towerState = 1;
+        } else if (!hasLowTower && roomMem.towerState === 1) {
+            roomMem.towerState = 0;
         }
     },
 
     get: function(roomName) {
-
-        // It's good practice to ensure memory is initialized here too
         if (!Memory.rooms || !Memory.rooms[roomName] || Memory.rooms[roomName].towerState === undefined) {
-                Memory.rooms[roomName].towerState = 0;
-                return 0; // Return a default value if memory isn't set
+            return 0;
         }
-
-        // Corrected typo from Memory.room to Memory.rooms
-        return  Memory.rooms[roomName].towerState;
-
+        return Memory.rooms[roomName].towerState;
     }
 };
